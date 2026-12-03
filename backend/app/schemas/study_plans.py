@@ -76,6 +76,7 @@ class StudyPlanTaskPublic(BaseModel):
     scheduled_date: date
     estimated_minutes: int
     target_question_count: int
+    completion_threshold_percent: int = Field(ge=0, le=100)
     status: StudyPlanTaskStatus
     completed_at: datetime | None
 

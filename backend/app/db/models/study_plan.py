@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     CheckConstraint,
@@ -19,8 +20,12 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.db.base import Base
-
 from backend.app.db.models.core import Skill
+
+if TYPE_CHECKING:
+    from backend.app.db.models.quiz import QuizSession
+
+
 class StudyPlan(Base):
     """A personalized study plan owned by one user."""
 
@@ -141,6 +146,10 @@ class StudyPlanTask(Base):
             "target_question_count > 0",
             name="ck_study_plan_tasks_question_count",
         ),
+        CheckConstraint(
+            "completion_threshold_percent BETWEEN 0 AND 100",
+            name="ck_study_plan_tasks_completion_threshold_percent",
+        ),
         Index(
             "ix_study_plan_tasks_plan_date_status",
             "study_plan_id",
@@ -189,6 +198,13 @@ class StudyPlanTask(Base):
         nullable=False,
     )
 
+    completion_threshold_percent: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=80,
+        server_default=text("80"),
+    )
+
     status: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
@@ -205,3 +221,9 @@ class StudyPlanTask(Base):
     )
 
     skill: Mapped[Skill | None] = relationship()
+
+    quiz_sessions: Mapped[list[QuizSession]] = relationship(
+        "QuizSession",
+        back_populates="study_plan_task",
+        passive_deletes=True,
+    )

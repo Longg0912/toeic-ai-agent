@@ -48,6 +48,7 @@ class QuizSessionCreateResponse(BaseModel):
     """Public response after creating a practice session."""
 
     id: int
+    study_plan_task_id: int | None = None
     status: str
     started_at: datetime
     question_count: int
@@ -92,6 +93,7 @@ class QuizSessionSubmitResponse(BaseModel):
     """Graded result for a completed quiz session."""
 
     session_id: int
+    study_plan_task_id: int | None = None
     status: Literal["submitted"]
     finished_at: datetime
     total_questions: int
@@ -105,6 +107,7 @@ class QuizSessionHistoryItemPublic(BaseModel):
     """Summary of one practice session."""
 
     id: int
+    study_plan_task_id: int | None = None
     status: QuizSessionStatus
     started_at: datetime
     finished_at: datetime | None

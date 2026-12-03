@@ -222,3 +222,130 @@ def test_client_requires_access_token() -> None:
             base_url="http://testserver",
             access_token="",
         )
+def test_create_session_for_study_plan_task_sends_correct_request():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == (
+            "/study-plans/1/tasks/5/quiz-sessions"
+        )
+        assert json.loads(request.content or b"{}") == {}
+
+        return httpx.Response(
+            201,
+            json={
+                "id": 20,
+                "study_plan_task_id": 5,
+                "status": "in_progress",
+                "question_count": 15,
+                "items": [],
+            },
+        )
+
+    client = make_client(handler)
+
+    try:
+        result = client.create_session_for_study_plan_task(
+            plan_id=1,
+            task_id=5,
+        )
+
+        assert result["id"] == 20
+        assert result["study_plan_task_id"] == 5
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize(
+    ("plan_id", "task_id"),
+    [
+        (0, 1),
+        (1, 0),
+        (-1, 1),
+        (1, -1),
+        (True, 1),
+        (1, True),
+        (1.5, 1),
+        (1, "5"),
+    ],
+)
+def test_create_session_for_study_plan_task_rejects_invalid_ids(
+    plan_id,
+    task_id,
+):
+    client = make_client(
+        lambda request: httpx.Response(201, json={})
+    )
+
+    try:
+        with pytest.raises(ValueError):
+            client.create_session_for_study_plan_task(
+                plan_id=plan_id,
+                task_id=task_id,
+            )
+    finally:
+        client.close()
+
+
+def test_list_sessions_supports_study_plan_task_filter():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/quiz-sessions"
+        assert request.url.params["limit"] == "10"
+        assert request.url.params["offset"] == "5"
+        assert request.url.params["study_plan_task_id"] == "7"
+
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "id": 20,
+                        "study_plan_task_id": 7,
+                        "status": "submitted",
+                    }
+                ],
+                "total": 1,
+                "limit": 10,
+                "offset": 5,
+            },
+        )
+
+    client = make_client(handler)
+
+    try:
+        result = client.list_sessions(
+            limit=10,
+            offset=5,
+            study_plan_task_id=7,
+        )
+
+        assert result["total"] == 1
+        assert result["items"][0]["study_plan_task_id"] == 7
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize(
+    "task_id",
+    [0, -1, True, 1.5, "7"],
+)
+def test_list_sessions_rejects_invalid_study_plan_task_id(task_id):
+    client = make_client(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "items": [],
+                "total": 0,
+                "limit": 20,
+                "offset": 0,
+            },
+        )
+    )
+
+    try:
+        with pytest.raises(ValueError):
+            client.list_sessions(
+                study_plan_task_id=task_id,
+            )
+    finally:
+        client.close()

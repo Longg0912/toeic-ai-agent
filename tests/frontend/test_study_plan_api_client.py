@@ -34,6 +34,7 @@ def make_plan(
 def make_task(
     task_id: int = 1,
     skill: dict | None = None,
+    completion_threshold_percent: int = 80,
 ) -> dict:
     return {
         "id": task_id,
@@ -43,6 +44,7 @@ def make_task(
         "scheduled_date": "2026-11-21",
         "estimated_minutes": 30,
         "target_question_count": 15,
+        "completion_threshold_percent": completion_threshold_percent,
         "status": "pending",
         "completed_at": None,
     }
@@ -550,3 +552,30 @@ def test_invalid_skill_response_is_rejected():
     ) as client:
         with pytest.raises(StudyPlanAPIError):
             client.get_study_plan_detail(1)
+@pytest.mark.parametrize(
+    "threshold",
+    [-1, 101, True, 80.5, "80"],
+)
+def test_get_study_plan_detail_rejects_invalid_completion_threshold(
+    threshold,
+):
+    data = make_detail()
+    data["tasks"][0]["completion_threshold_percent"] = threshold
+
+    with make_client(
+        lambda request: json_response(data)
+    ) as client:
+        with pytest.raises(StudyPlanAPIError):
+            client.get_study_plan_detail(1)
+
+
+def test_get_study_plan_detail_accepts_valid_completion_threshold():
+    data = make_detail()
+    data["tasks"][0]["completion_threshold_percent"] = 80
+
+    with make_client(
+        lambda request: json_response(data)
+    ) as client:
+        result = client.get_study_plan_detail(1)
+
+    assert result["tasks"][0]["completion_threshold_percent"] == 80

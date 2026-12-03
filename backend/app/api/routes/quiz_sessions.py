@@ -1,4 +1,3 @@
-
 """API for creating and reviewing TOEIC Part 5 practice sessions."""
 
 from datetime import datetime, timezone
@@ -7,18 +6,14 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, selectinload
 
 from backend.app.api.auth_deps import get_current_user
 from backend.app.api.deps import get_db
 from backend.app.db.models import (
     Attempt,
-    Question,
-    QuestionOption,
-    QuestionSkill,
     QuizItem,
     QuizSession,
-    Skill,
     User,
 )
 from backend.app.schemas.questions import Part5OptionPublic
@@ -33,6 +28,17 @@ from backend.app.schemas.quiz_sessions import (
     QuizSessionSubmitItemPublic,
     QuizSessionSubmitRequest,
     QuizSessionSubmitResponse,
+)
+from backend.app.services.quiz_session_service import (
+    InsufficientQuizQuestionsError,
+    create_quiz_session_for_user,
+)
+from backend.app.services.study_plan_quiz_service import (
+    StudyPlanQuizPlanNotActiveError,
+    StudyPlanQuizTaskNotFoundError,
+    StudyPlanQuizTaskNotPendingError,
+    complete_task_if_threshold_met,
+    get_task_for_quiz_start,
 )
 
 router = APIRouter(tags=["Quiz Sessions"])
@@ -49,211 +55,99 @@ def create_quiz_session(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> QuizSessionCreateResponse:
-    """Create a practice session for the authenticated user.
-
-    Only approved, publicly visible questions with granted
-    usage permission and exactly four options are eligible.
-
-    Correct answers and explanations are never returned.
-    """
-
-    # A complete Part 5 question must contain exactly four
-    # distinct option keys. The database already enforces
-    # valid keys and uniqueness for each question.
-    questions_with_four_options = (
-        select(QuestionOption.question_id)
-        .group_by(QuestionOption.question_id)
-        .having(func.count(QuestionOption.id) == 4)
-    )
-
-    filters = [
-        Question.part == 5,
-        Question.review_status == "approved",
-        Question.usage_permission_status == "granted",
-        Question.visibility == "public",
-        Question.id.in_(questions_with_four_options),
-    ]
-
-    # Apply an optional skill filter.
-    if payload.skill_code is not None:
-        matching_question_ids = (
-            select(QuestionSkill.question_id)
-            .join(
-                Skill,
-                Skill.id == QuestionSkill.skill_id,
-            )
-            .where(Skill.code == payload.skill_code)
-        )
-
-        filters.append(
-            Question.id.in_(matching_question_ids)
-        )
-
-    # Check the available question count before writing anything.
-    total_available = (
-        db.scalar(
-            select(func.count(Question.id)).where(*filters)
-        )
-        or 0
-    )
-
-    if total_available < payload.question_count:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "message": (
-                    "Not enough eligible TOEIC Part 5 questions."
-                ),
-                "requested": payload.question_count,
-                "available": total_available,
-            },
-        )
-
-    # Randomly select distinct questions and load related data.
-    statement = (
-        select(Question)
-        .where(*filters)
-        .options(
-            selectinload(Question.options),
-            selectinload(
-                Question.skill_links
-            ).joinedload(QuestionSkill.skill),
-        )
-        .order_by(func.random())
-        .limit(payload.question_count)
-    )
-
-    questions = db.scalars(statement).all()
-
-    # Recheck the result in case the available data changed.
-    if len(questions) < payload.question_count:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "message": (
-                    "Not enough eligible TOEIC Part 5 questions."
-                ),
-                "requested": payload.question_count,
-                "available": len(questions),
-            },
-        )
+    """Create an independent Part 5 practice session."""
 
     try:
-        # Create the session for the authenticated user.
-        quiz_session = QuizSession(
+        return create_quiz_session_for_user(
+            db,
             user_id=current_user.id,
-            status="in_progress",
+            question_count=payload.question_count,
+            skill_code=payload.skill_code,
         )
-        db.add(quiz_session)
-        db.flush()
-        db.refresh(quiz_session)
+    except InsufficientQuizQuestionsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": str(exc),
+                "requested": exc.requested,
+                "available": exc.available,
+            },
+        ) from exc
 
-        # Keep response data separate from private answer data.
-        prepared_items: list[
-            tuple[
-                QuizItem,
-                Question,
-                list[Part5OptionPublic],
-                list[str],
-            ]
-        ] = []
 
-        for position, question in enumerate(questions, start=1):
-            sorted_options = sorted(
-                question.options,
-                key=lambda option: option.option_key,
-            )
+@router.post(
+    "/study-plans/{plan_id}/tasks/{task_id}/quiz-sessions",
+    response_model=QuizSessionCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Start a quiz from a Study Plan task",
+)
+def create_study_plan_task_quiz_session(
+    plan_id: int,
+    task_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> QuizSessionCreateResponse:
+    """Start a Part 5 quiz using settings derived from an owned task."""
 
-            options_data = [
-                {
-                    "option_key": option.option_key,
-                    "content": option.content,
-                }
-                for option in sorted_options
-            ]
+    try:
+        task = get_task_for_quiz_start(
+            db,
+            plan_id=plan_id,
+            task_id=task_id,
+            user_id=current_user.id,
+        )
+    except StudyPlanQuizTaskNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except (
+        StudyPlanQuizPlanNotActiveError,
+        StudyPlanQuizTaskNotPendingError,
+    ) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
 
-            skill_codes = sorted(
-                {
-                    link.skill.code
-                    for link in question.skill_links
-                }
-            )
+    question_count = task.target_question_count
 
-            # Freeze the question text and choices so future
-            # edits do not change this session's question.
-            question_snapshot = {
-                "content": question.content,
-                "difficulty": question.difficulty,
-                "options": options_data,
-                "skill_codes": skill_codes,
-                "explanation": question.explanation,
-            }
-
-            quiz_item = QuizItem(
-                quiz_session_id=quiz_session.id,
-                question_id=question.id,
-                position=position,
-                question_snapshot=question_snapshot,
-
-                # Store the answer key privately for later grading.
-                # This field is never included in the API response.
-                answer_key_snapshot=question.correct_option_key,
-            )
-
-            db.add(quiz_item)
-
-            public_options = [
-                Part5OptionPublic(**option)
-                for option in options_data
-            ]
-
-            prepared_items.append(
-                (
-                    quiz_item,
-                    question,
-                    public_options,
-                    skill_codes,
-                )
-            )
-
-        # Assign database IDs to all quiz items.
-        db.flush()
-
-        response_items = [
-            QuizSessionItemPublic(
-                id=quiz_item.id,
-                question_id=question.id,
-                position=quiz_item.position,
-                content=question.content,
-                difficulty=question.difficulty,
-                options=public_options,
-                skill_codes=skill_codes,
-            )
-            for (
-                quiz_item,
-                question,
-                public_options,
-                skill_codes,
-            ) in prepared_items
-        ]
-
-        response = QuizSessionCreateResponse(
-            id=quiz_session.id,
-            status=quiz_session.status,
-            started_at=quiz_session.started_at,
-            question_count=len(response_items),
-            items=response_items,
+    # The existing Quiz API supports 1-50 questions per session.
+    if not 1 <= question_count <= 50:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": (
+                    "The Study Plan task question count is outside "
+                    "the supported Quiz range."
+                ),
+                "requested": question_count,
+                "minimum": 1,
+                "maximum": 50,
+            },
         )
 
-        # Save the session and all its items atomically.
-        db.commit()
+    # Derive the skill from the database, never from client input.
+    skill_code = task.skill.code if task.skill is not None else None
 
-        return response
+    try:
+        return create_quiz_session_for_user(
+            db,
+            user_id=current_user.id,
+            question_count=question_count,
+            skill_code=skill_code,
+            study_plan_task_id=task.id,
+        )
+    except InsufficientQuizQuestionsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": str(exc),
+                "requested": exc.requested,
+                "available": exc.available,
+            },
+        ) from exc
 
-    except Exception:
-        # Do not leave a partially created session behind.
-        db.rollback()
-        raise
 
 @router.post(
     "/quiz-sessions/{session_id}/submit",
@@ -306,7 +200,7 @@ def submit_quiz_session(
 
     if len(submitted_ids) != len(set(submitted_ids)):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Each quiz item must have exactly one answer.",
         )
 
@@ -314,7 +208,7 @@ def submit_quiz_session(
 
     if set(submitted_ids) != expected_ids:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Submit exactly one answer for every quiz item in this session.",
         )
 
@@ -342,7 +236,7 @@ def submit_quiz_session(
 
         if answer.selected_option_key not in available_option_keys:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=(
                     f"Option {answer.selected_option_key} is not available "
                     f"for quiz item {item.id}."
@@ -393,6 +287,7 @@ def submit_quiz_session(
 
     response_data = QuizSessionSubmitResponse(
         session_id=quiz_session.id,
+        study_plan_task_id=quiz_session.study_plan_task_id,
         status="submitted",
         finished_at=now,
         total_questions=total_questions,
@@ -409,7 +304,16 @@ def submit_quiz_session(
     quiz_session.status = "submitted"
     quiz_session.finished_at = now
     db.add_all(attempts)
-
+    # If this session belongs to a Study Plan task,
+    # evaluate task completion in the same transaction.
+    if quiz_session.study_plan_task_id is not None:
+        complete_task_if_threshold_met(
+            db,
+            task_id=quiz_session.study_plan_task_id,
+            user_id=current_user.id,
+            correct_count=correct_count,
+            total_questions=total_questions,
+        )
     try:
         db.commit()
     except IntegrityError as exc:
@@ -461,6 +365,7 @@ def _build_quiz_session_history_item(
 
     return QuizSessionHistoryItemPublic(
         id=quiz_session.id,
+        study_plan_task_id=quiz_session.study_plan_task_id,
         status=quiz_session.status,
         started_at=quiz_session.started_at,
         finished_at=quiz_session.finished_at,
@@ -481,18 +386,26 @@ def list_quiz_sessions(
     current_user: Annotated[User, Depends(get_current_user)],
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
+    study_plan_task_id: Annotated[int | None, Query(gt=0)] = None,
 ) -> QuizSessionHistoryListResponse:
-    """Return a paginated list of the current user's sessions."""
+    """Return paginated quiz history, optionally filtered by task."""
 
-    owner_filter = QuizSession.user_id == current_user.id
+    filters = [
+        QuizSession.user_id == current_user.id,
+    ]
+
+    if study_plan_task_id is not None:
+        filters.append(
+            QuizSession.study_plan_task_id == study_plan_task_id
+        )
 
     total = db.scalar(
-        select(func.count(QuizSession.id)).where(owner_filter)
+        select(func.count(QuizSession.id)).where(*filters)
     ) or 0
 
     sessions = db.scalars(
         select(QuizSession)
-        .where(owner_filter)
+        .where(*filters)
         .options(
             selectinload(QuizSession.items).selectinload(
                 QuizItem.attempts

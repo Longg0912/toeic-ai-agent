@@ -1,4 +1,3 @@
-
 """HTTP client for TOEIC study plan APIs."""
 
 from __future__ import annotations
@@ -176,6 +175,7 @@ class StudyPlanAPIClient:
             "scheduled_date",
             "estimated_minutes",
             "target_question_count",
+            "completion_threshold_percent",
             "status",
             "completed_at",
         }
@@ -205,6 +205,8 @@ class StudyPlanAPIClient:
             or task["estimated_minutes"] <= 0
             or type(task["target_question_count"]) is not int
             or task["target_question_count"] <= 0
+            or type(task["completion_threshold_percent"]) is not int
+            or not 0 <= task["completion_threshold_percent"] <= 100
             or task["status"] not in {
                 "pending",
                 "completed",
@@ -485,6 +487,37 @@ class StudyPlanAPIClient:
         """Complete an active study plan."""
 
         return self._change_plan_status(plan_id, "complete")
+
+    def adapt_study_plan(
+        self,
+        plan_id: int,
+    ) -> dict[str, Any]:
+        """Re-prioritize future pending tasks based on weak skills."""
+
+        self._validate_plan_id(plan_id)
+
+        data = self._request_json(
+            "POST",
+            f"/study-plans/{plan_id}/adapt",
+        )
+
+        required_fields = {
+            "plan_id",
+            "updated_task_count",
+            "prioritized_skill_ids",
+        }
+
+        if (
+            not required_fields.issubset(data)
+            or type(data["plan_id"]) is not int
+            or type(data["updated_task_count"]) is not int
+            or not isinstance(data["prioritized_skill_ids"], list)
+        ):
+            raise StudyPlanAPIError(
+                "Backend trả về kết quả cập nhật lộ trình không hợp lệ."
+            )
+
+        return data
 
     def _change_plan_status(
         self,

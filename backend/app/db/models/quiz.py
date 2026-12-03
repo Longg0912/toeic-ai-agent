@@ -1,9 +1,10 @@
+
 """ORM models for TOEIC quiz sessions and attempts."""
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from sqlalchemy import (
     JSON,
@@ -22,6 +23,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.db.base import Base
 from backend.app.db.models.core import Question, User
+
+if TYPE_CHECKING:
+    from backend.app.db.models.study_plan import StudyPlanTask
 
 
 class QuizSession(Base):
@@ -43,6 +47,11 @@ class QuizSession(Base):
             "user_id",
             "started_at",
         ),
+        Index(
+            "ix_quiz_sessions_study_plan_task_started",
+            "study_plan_task_id",
+            "started_at",
+        ),
     )
 
     id: Mapped[int] = mapped_column(
@@ -54,6 +63,14 @@ class QuizSession(Base):
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"),
         nullable=False,
+    )
+
+    study_plan_task_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "study_plan_tasks.id",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
     )
 
     status: Mapped[str] = mapped_column(
@@ -74,6 +91,11 @@ class QuizSession(Base):
     )
 
     user: Mapped[User] = relationship("User")
+
+    study_plan_task: Mapped[StudyPlanTask | None] = relationship(
+        "StudyPlanTask",
+        back_populates="quiz_sessions",
+    )
 
     items: Mapped[list[QuizItem]] = relationship(
         back_populates="session",

@@ -9,7 +9,8 @@ from streamlit.testing.v1 import AppTest
 import frontend.study_plan_ui as study_plan_ui
 
 from frontend.study_plan_api_client import StudyPlanAPIError
-
+from frontend.quiz_api_client import QuizAPIError
+from frontend.quiz_ui import ACTIVE_QUIZ_KEY
 
 TEST_TOKEN = "test-study-plan-token"
 
@@ -54,6 +55,7 @@ def make_task() -> dict:
             "name": "Grammar",
             "category": "Part 5",
         },
+        "completion_threshold_percent": 80,
     }
 
 
@@ -153,6 +155,40 @@ class FakeStudyPlanAPIClient:
         self.completed_plan_ids.append(plan_id)
         return make_plan(status="completed")
 
+class FakeQuizAPIClient:
+    """Fake Quiz API client for Study Plan UI tests."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "http://testserver",
+        access_token: str = TEST_TOKEN,
+    ) -> None:
+        self.base_url = base_url
+        self.access_token = access_token
+        self.created_calls = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def create_session_for_study_plan_task(
+        self,
+        plan_id: int,
+        task_id: int,
+    ):
+        self.created_calls.append((plan_id, task_id))
+
+        return {
+            "id": 99,
+            "study_plan_task_id": task_id,
+            "status": "in_progress",
+            "started_at": "2026-12-03T08:00:00",
+            "question_count": 0,
+            "items": [],
+        }
 
 def start_app(
     monkeypatch: pytest.MonkeyPatch,
@@ -425,3 +461,67 @@ def test_active_plan_can_be_completed_after_confirmation(
 
     assert len(app.exception) == 0
     assert fake.completed_plan_ids == [1]
+
+def test_pending_task_can_start_linked_quiz(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Starting a pending task creates a linked quiz session."""
+
+    fake_plan_client = FakeStudyPlanAPIClient()
+    fake_quiz_client = FakeQuizAPIClient()
+
+    monkeypatch.setattr(
+        study_plan_ui,
+        "QuizAPIClient",
+        lambda **kwargs: fake_quiz_client,
+    )
+
+    app = start_app(monkeypatch, fake_plan_client)
+
+    assert len(app.exception) == 0
+
+    start_buttons = [
+        button
+        for button in app.button
+        if button.label == "Bắt đầu luyện tập"
+    ]
+
+    assert len(start_buttons) == 1
+
+    start_buttons[0].click().run()
+
+    assert len(app.exception) == 0
+    assert fake_quiz_client.created_calls == [(1, 1)]
+
+    active_quiz = app.session_state[ACTIVE_QUIZ_KEY]
+
+    assert active_quiz["id"] == 99
+    assert active_quiz["study_plan_task_id"] == 1
+    assert active_quiz["status"] == "in_progress"
+
+def test_completed_task_does_not_show_start_button(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed task cannot start another quiz."""
+
+    fake = FakeStudyPlanAPIClient()
+
+    completed_task = make_task()
+    completed_task["status"] = "completed"
+
+    fake.plan_detail = {
+        **make_plan(),
+        "tasks": [completed_task],
+    }
+
+    app = start_app(monkeypatch, fake)
+
+    assert len(app.exception) == 0
+
+    start_buttons = [
+        button
+        for button in app.button
+        if button.label == "Bắt đầu luyện tập"
+    ]
+
+    assert len(start_buttons) == 0

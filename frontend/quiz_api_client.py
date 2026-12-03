@@ -77,6 +77,17 @@ class QuizAPIClient:
             raise ValueError("session_id phải là số nguyên dương.")
 
     @staticmethod
+    def _validate_task_id(task_id: int, field_name: str = "task_id") -> None:
+        if (
+            isinstance(task_id, bool)
+            or not isinstance(task_id, int)
+            or task_id <= 0
+        ):
+            raise ValueError(
+                f"{field_name} phải là số nguyên dương."
+            )
+
+    @staticmethod
     def _build_error(response: httpx.Response) -> QuizAPIError:
         """Translate known HTTP errors into Vietnamese messages."""
         status_code = response.status_code
@@ -220,7 +231,20 @@ class QuizAPIClient:
             "/quiz-sessions",
             payload=payload,
         )
+    def create_session_for_study_plan_task(
+        self,
+        plan_id: int,
+        task_id: int,
+    ) -> dict[str, Any]:
+        """Create a quiz session linked to a study plan task."""
 
+        self._validate_task_id(plan_id, "plan_id")
+        self._validate_task_id(task_id, "task_id")
+
+        return self._request(
+            "POST",
+            f"/study-plans/{plan_id}/tasks/{task_id}/quiz-sessions",
+        )
     def submit_session(
         self,
         session_id: int,
@@ -242,8 +266,10 @@ class QuizAPIClient:
         self,
         limit: int = 20,
         offset: int = 0,
+        study_plan_task_id: int | None = None,
     ) -> dict[str, Any]:
-        """Return the authenticated user's paginated quiz history."""
+        """Return paginated quiz history, optionally filtered by task."""
+
         if (
             isinstance(limit, bool)
             or not isinstance(limit, int)
@@ -258,13 +284,22 @@ class QuizAPIClient:
         ):
             raise ValueError("offset phải là số nguyên không âm.")
 
+        params = {
+            "limit": limit,
+            "offset": offset,
+        }
+
+        if study_plan_task_id is not None:
+            self._validate_task_id(
+                study_plan_task_id,
+                "study_plan_task_id",
+            )
+            params["study_plan_task_id"] = study_plan_task_id
+
         return self._request(
             "GET",
             "/quiz-sessions",
-            params={
-                "limit": limit,
-                "offset": offset,
-            },
+            params=params,
         )
 
     def get_session(

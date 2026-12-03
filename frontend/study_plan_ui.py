@@ -1,4 +1,3 @@
-
 """Streamlit UI for creating and managing TOEIC study plans."""
 
 from __future__ import annotations
@@ -7,8 +6,15 @@ from datetime import date, timedelta
 from typing import Any, Callable
 
 import streamlit as st
-
 from frontend.auth_ui import get_active_token
+from frontend.quiz_api_client import QuizAPIClient, QuizAPIError
+from frontend.quiz_ui import (
+    ACTIVE_QUIZ_KEY,
+    DETAIL_KEY,
+    RESULT_KEY,
+    _render_active_quiz,
+    _render_result,
+)
 from frontend.study_plan_api_client import (
     StudyPlanAPIClient,
     StudyPlanAPIError,
@@ -41,6 +47,47 @@ def _format_date(value: str) -> str:
         return date.fromisoformat(value).strftime("%d/%m/%Y")
     except (TypeError, ValueError):
         return value
+
+
+def _start_task_quiz(
+    api_base_url: str,
+    token: str,
+    plan_id: int,
+    task_id: int,
+) -> None:
+    """Create a quiz session linked to a Study Plan Task."""
+
+    active_quiz = st.session_state.get(ACTIVE_QUIZ_KEY)
+
+    if (
+        isinstance(active_quiz, dict)
+        and active_quiz.get("status") == "in_progress"
+    ):
+        st.warning(
+            "Bạn đang có một bài luyện chưa nộp. "
+            "Hãy hoàn thành bài đó trước khi bắt đầu bài mới."
+        )
+        return
+
+    try:
+        with QuizAPIClient(
+            base_url=api_base_url,
+            access_token=token,
+        ) as client:
+            session_data = client.create_session_for_study_plan_task(
+                plan_id,
+                task_id,
+            )
+
+    except (QuizAPIError, ValueError) as error:
+        st.error(str(error))
+        return
+
+    st.session_state[ACTIVE_QUIZ_KEY] = session_data
+    st.session_state[RESULT_KEY] = None
+    st.session_state[DETAIL_KEY] = None
+
+    st.rerun()
 
 
 def _render_create_form(
@@ -192,6 +239,8 @@ def _render_plan_list(
 def _render_plan_detail(
     client: StudyPlanAPIClient,
     plan_id: int,
+    api_base_url: str,
+    token: str,
 ) -> None:
     """Render plan details, tasks, and lifecycle actions."""
 
@@ -235,10 +284,78 @@ def _render_plan_detail(
 
     _render_lifecycle_actions(client, plan)
 
+    tasks = plan["tasks"]
+    task_ids = {task["id"] for task in tasks}
+    active_quiz = st.session_state.get(ACTIVE_QUIZ_KEY)
+
+    # Render the active quiz right below plan header so the student
+    # does not need to scroll past all task cards to start answering.
+    if (
+        isinstance(active_quiz, dict)
+        and active_quiz.get("status") == "in_progress"
+        and active_quiz.get("study_plan_task_id") in task_ids
+    ):
+        st.divider()
+        st.markdown("#### Bài luyện của nhiệm vụ")
+
+        _render_active_quiz(
+            api_base_url,
+            token,
+            active_quiz,
+        )
+
+    # Render the submitted result for a task in this plan.
+    result = st.session_state.get(RESULT_KEY)
+
+    if (
+        isinstance(result, dict)
+        and result.get("study_plan_task_id") in task_ids
+    ):
+        result_task = next(
+            (
+                task
+                for task in tasks
+                if task["id"] == result["study_plan_task_id"]
+            ),
+            None,
+        )
+
+        if result_task is not None:
+            threshold = result_task.get(
+                "completion_threshold_percent",
+                80,
+            )
+            accuracy = result["accuracy_percent"]
+            total_q = result.get("total_questions", 0)
+            correct_q = result.get("correct_count", 0)
+            meets_threshold = (
+                total_q > 0
+                and correct_q * 100 >= threshold * total_q
+            )
+
+            st.divider()
+            st.markdown("#### Kết quả nhiệm vụ")
+
+            if meets_threshold:
+                st.success(
+                    f"Bạn đạt {accuracy:.2f}%, "
+                    f"đã đạt ngưỡng hoàn thành {threshold}%."
+                )
+            else:
+                st.warning(
+                    f"Bạn đạt {accuracy:.2f}%, "
+                    f"chưa đạt ngưỡng {threshold}%. "
+                    "Bạn có thể luyện lại nhiệm vụ này."
+                )
+
+            _render_result(
+                result,
+                api_base_url,
+                token,
+            )
+
     st.divider()
     st.markdown("#### Lịch nhiệm vụ học tập")
-
-    tasks = plan["tasks"]
 
     if not tasks:
         st.info("Kế hoạch chưa có nhiệm vụ học tập.")
@@ -287,6 +404,68 @@ def _render_plan_detail(
         completion,
         text=f"Hoàn thành {completed}/{len(tasks)} nhiệm vụ",
     )
+    st.divider()
+    st.markdown("#### Thực hiện nhiệm vụ")
+
+    for task in tasks:
+        task_id = task["id"]
+        task_status = task["status"]
+        task_type = TASK_TYPE_LABELS[task["task_type"]]
+        threshold = task.get("completion_threshold_percent", 80)
+
+        skill = task["skill"]
+        skill_name = (
+            skill["name"]
+            if skill is not None
+            else "Kỹ năng tổng hợp"
+        )
+
+        with st.container(border=True):
+            st.markdown(
+                f"**{_format_date(task['scheduled_date'])} "
+                f"· {task_type}**"
+            )
+
+            st.write(f"Kỹ năng: {skill_name}")
+
+            st.caption(
+                f"{task['target_question_count']} câu hỏi · "
+                f"{task['estimated_minutes']} phút · "
+                f"Ngưỡng hoàn thành: {threshold}%"
+            )
+
+            if task_status == "completed":
+                st.success("Nhiệm vụ đã hoàn thành.")
+
+            elif task_status == "skipped":
+                st.info("Nhiệm vụ đã được bỏ qua.")
+
+            elif plan["status"] != "active":
+                st.caption(
+                    "Cần tiếp tục kế hoạch để thực hiện nhiệm vụ."
+                )
+
+            elif (
+                isinstance(active_quiz, dict)
+                and active_quiz.get("status") == "in_progress"
+            ):
+                st.caption(
+                    "Bạn đang có một bài luyện chưa nộp. "
+                    "Hãy hoàn thành bài đó trước."
+                )
+
+            elif st.button(
+                "Bắt đầu luyện tập",
+                key=f"toeic_start_task_quiz_{plan_id}_{task_id}",
+                type="primary",
+                width="stretch",
+            ):
+                _start_task_quiz(
+                    api_base_url=api_base_url,
+                    token=token,
+                    plan_id=plan_id,
+                    task_id=task_id,
+                )
 
 
 def _run_lifecycle_action(
@@ -319,7 +498,7 @@ def _render_lifecycle_actions(
     st.markdown("#### Quản lý trạng thái")
 
     if status == "active":
-        col1, col2 = st.columns(2)
+        col1, col2, col3 = st.columns(3)
 
         if col1.button(
             "Tạm dừng kế hoạch",
@@ -333,6 +512,29 @@ def _render_lifecycle_actions(
             )
 
         if col2.button(
+            "Cập nhật lộ trình thích ứng",
+            key=f"toeic_adapt_plan_{plan_id}",
+            width="stretch",
+        ):
+            try:
+                adapt_result = client.adapt_study_plan(plan_id)
+            except (StudyPlanAPIError, ValueError) as error:
+                st.error(str(error))
+            else:
+                updated_count = adapt_result["updated_task_count"]
+                if updated_count > 0:
+                    st.success(
+                        f"Đã tối ưu lại {updated_count} nhiệm vụ sắp tới "
+                        "theo các kỹ năng yếu của bạn."
+                    )
+                else:
+                    st.info(
+                        "Lộ trình hiện tại đã phù hợp hoặc chưa đủ dữ liệu "
+                        "lỗi sai để điều chỉnh thêm."
+                    )
+                st.rerun()
+
+        if col3.button(
             "Hoàn thành kế hoạch",
             key=f"toeic_complete_plan_{plan_id}",
             width="stretch",
@@ -441,6 +643,8 @@ def render_study_plan_interface(
                 _render_plan_detail(
                     client,
                     selected_plan_id,
+                    api_base_url,
+                    token,
                 )
 
     except (StudyPlanAPIError, ValueError) as error:

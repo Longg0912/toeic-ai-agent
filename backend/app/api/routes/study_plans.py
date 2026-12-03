@@ -1,10 +1,13 @@
-
 """Study plan API endpoints.
 
 Routes:
 - POST /study-plans
 - GET /study-plans
 - GET /study-plans/{plan_id}
+- POST /study-plans/{plan_id}/pause
+- POST /study-plans/{plan_id}/resume
+- POST /study-plans/{plan_id}/complete
+- POST /study-plans/{plan_id}/adapt
 """
 
 from typing import Annotated
@@ -16,6 +19,7 @@ from fastapi import (
     Query,
     status,
 )
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -28,6 +32,11 @@ from backend.app.schemas.study_plans import (
     StudyPlanListResponse,
     StudyPlanPublic,
     StudyPlanTaskPublic,
+)
+from backend.app.services.adaptive_planner_service import (
+    AdaptivePlanNotActiveError,
+    AdaptivePlanNotFoundError,
+    adapt_study_plan,
 )
 from backend.app.services.study_plan_service import (
     ActiveStudyPlanExistsError,
@@ -48,6 +57,14 @@ router = APIRouter(
     prefix="/study-plans",
     tags=["Study Plans"],
 )
+
+
+class StudyPlanAdaptResponse(BaseModel):
+    """Summary returned after adapting an active study plan."""
+
+    plan_id: int
+    updated_task_count: int
+    prioritized_skill_ids: list[int]
 
 
 @router.post(
@@ -316,4 +333,45 @@ def complete_study_plan_endpoint(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Only an active study plan can be completed.",
+        ) from None
+
+
+@router.post(
+    "/{plan_id}/adapt",
+    response_model=StudyPlanAdaptResponse,
+    summary="Adapt future tasks based on weak skills",
+)
+def adapt_study_plan_endpoint(
+    plan_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        User,
+        Depends(require_role("student")),
+    ],
+) -> StudyPlanAdaptResponse:
+    """Re-prioritize future pending practice/review tasks for weak skills."""
+
+    try:
+        result = adapt_study_plan(
+            db,
+            student_id=current_user.id,
+            plan_id=plan_id,
+        )
+
+        return StudyPlanAdaptResponse(
+            plan_id=result.plan_id,
+            updated_task_count=result.updated_task_count,
+            prioritized_skill_ids=list(result.prioritized_skill_ids),
+        )
+
+    except AdaptivePlanNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Study plan not found.",
+        ) from None
+
+    except AdaptivePlanNotActiveError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only an active study plan can be adapted.",
         ) from None

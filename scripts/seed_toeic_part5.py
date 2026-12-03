@@ -32,7 +32,7 @@ from backend.app.db.models import (
 from backend.app.db.session import engine as application_engine
 
 
-EXPECTED_REVISION = "f2f8eab7a67a"
+EXPECTED_REVISION = "c8d4a1f92b70"
 
 SEED_SOURCE_NAME = "TOEIC Tutor Agent synthetic Part 5 seed"
 

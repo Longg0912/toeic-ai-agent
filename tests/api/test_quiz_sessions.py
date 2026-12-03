@@ -2,6 +2,7 @@
 """Integration tests for POST /quiz-sessions."""
 
 from collections.abc import Iterator
+from datetime import date
 from hashlib import sha256
 from pathlib import Path
 
@@ -22,8 +23,10 @@ from backend.app.db.models import (
     QuizItem,
     QuizSession,
     Skill,
+    StudyPlanTask,
     User,
 )
+from backend.app.services.study_plan_service import create_study_plan
 from backend.app.db.session import make_engine
 from backend.app.main import app
 from backend.app.security.jwt_tokens import (
@@ -202,6 +205,58 @@ def quiz_client(
         app.dependency_overrides.clear()
         app.dependency_overrides.update(previous_overrides)
         test_engine.dispose()
+
+def _create_study_plan_task(
+    engine: Engine,
+    *,
+    task_type: str = "practice",
+    skill_code: str | None = GRAMMAR_CODE,
+    question_count: int = 2,
+    plan_status: str = "active",
+    task_status: str = "pending",
+    user_email: str = "quiz-student@example.com",
+) -> tuple[int, int]:
+    """Create a Study Plan and configure one task for API tests."""
+
+    with Session(engine) as session:
+        user = session.scalar(
+            select(User).where(User.email == user_email)
+        )
+        assert user is not None
+
+        plan = create_study_plan(
+            session,
+            student_id=user.id,
+            title="Quiz Integration Test Plan",
+            target_score=750,
+            start_date=date(2026, 12, 1),
+            end_date=date(2026, 12, 1),
+            daily_minutes=30,
+        )
+
+        task = session.scalar(
+            select(StudyPlanTask)
+            .where(StudyPlanTask.study_plan_id == plan.id)
+            .order_by(StudyPlanTask.id)
+        )
+        assert task is not None
+
+        skill = None
+        if skill_code is not None:
+            skill = session.scalar(
+                select(Skill).where(Skill.code == skill_code)
+            )
+            assert skill is not None
+
+        task.task_type = task_type
+        task.skill_id = skill.id if skill is not None else None
+        task.target_question_count = question_count
+        task.status = task_status
+        plan.status = plan_status
+
+        session.commit()
+
+        return plan.id, task.id
 
 
 def test_create_quiz_session_saves_items_and_hides_answers(
@@ -868,3 +923,318 @@ def test_user_cannot_view_another_users_quiz_session(
         headers=other_headers,
     )
     assert owner_response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("task_type", "skill_code"),
+    [
+        ("practice", GRAMMAR_CODE),
+        ("review", VOCABULARY_CODE),
+        ("quiz", None),
+    ],
+)
+def test_create_quiz_from_study_plan_task(
+    quiz_client: tuple[TestClient, Engine, dict[str, str]],
+    task_type: str,
+    skill_code: str | None,
+) -> None:
+    """Create a Part 5 quiz using settings derived from the task."""
+
+    client, engine, headers = quiz_client
+
+    plan_id, task_id = _create_study_plan_task(
+        engine,
+        task_type=task_type,
+        skill_code=skill_code,
+        question_count=2,
+    )
+
+    response = client.post(
+        f"/study-plans/{plan_id}/tasks/{task_id}/quiz-sessions",
+        headers=headers,
+    )
+
+    assert response.status_code == 201
+
+    data = response.json()
+    assert data["status"] == "in_progress"
+    assert data["question_count"] == 2
+    assert len(data["items"]) == 2
+
+    if skill_code is not None:
+        assert all(
+            skill_code in item["skill_codes"]
+            for item in data["items"]
+        )
+
+    with Session(engine) as session:
+        saved_quiz = session.get(QuizSession, data["id"])
+
+        assert saved_quiz is not None
+        assert saved_quiz.study_plan_task_id == task_id
+        assert saved_quiz.status == "in_progress"
+
+        saved_items = session.scalars(
+            select(QuizItem).where(
+                QuizItem.quiz_session_id == data["id"]
+            )
+        ).all()
+
+        assert len(saved_items) == 2
+
+
+def test_create_study_plan_quiz_rejects_another_users_plan(
+    quiz_client: tuple[TestClient, Engine, dict[str, str]],
+) -> None:
+    """A user cannot start a quiz from another user's plan."""
+
+    client, engine, headers = quiz_client
+
+    with Session(engine) as session:
+        another_user = User(
+            email="another-quiz-student@example.com",
+            password_hash="test-only-hash",
+            role="student",
+            is_active=True,
+        )
+        session.add(another_user)
+        session.flush()
+
+        plan = create_study_plan(
+            session,
+            student_id=another_user.id,
+            title="Another user's plan",
+            target_score=750,
+            start_date=date(2026, 12, 1),
+            end_date=date(2026, 12, 1),
+            daily_minutes=30,
+        )
+
+        task = session.scalar(
+            select(StudyPlanTask)
+            .where(StudyPlanTask.study_plan_id == plan.id)
+            .order_by(StudyPlanTask.id)
+        )
+        assert task is not None
+
+        plan_id = plan.id
+        task_id = task.id
+
+    response = client.post(
+        f"/study-plans/{plan_id}/tasks/{task_id}/quiz-sessions",
+        headers=headers,
+    )
+
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("plan_status", ["paused", "completed", "cancelled"])
+def test_create_study_plan_quiz_rejects_inactive_plan(
+    quiz_client: tuple[TestClient, Engine, dict[str, str]],
+    plan_status: str,
+) -> None:
+    """Only an active Study Plan can start a task quiz."""
+
+    client, engine, headers = quiz_client
+
+    plan_id, task_id = _create_study_plan_task(
+        engine,
+        plan_status=plan_status,
+    )
+
+    response = client.post(
+        f"/study-plans/{plan_id}/tasks/{task_id}/quiz-sessions",
+        headers=headers,
+    )
+
+    assert response.status_code == 409
+
+
+@pytest.mark.parametrize("task_status", ["completed", "skipped"])
+def test_create_study_plan_quiz_rejects_non_pending_task(
+    quiz_client: tuple[TestClient, Engine, dict[str, str]],
+    task_status: str,
+) -> None:
+    """Only pending tasks can start another quiz."""
+
+    client, engine, headers = quiz_client
+
+    plan_id, task_id = _create_study_plan_task(
+        engine,
+        task_status=task_status,
+    )
+
+    response = client.post(
+        f"/study-plans/{plan_id}/tasks/{task_id}/quiz-sessions",
+        headers=headers,
+    )
+
+    assert response.status_code == 409
+
+
+def test_insufficient_questions_do_not_create_study_plan_quiz(
+    quiz_client: tuple[TestClient, Engine, dict[str, str]],
+) -> None:
+    """Insufficient questions must not create a partial session."""
+
+    client, engine, headers = quiz_client
+
+    # The vocabulary bank contains only two eligible questions.
+    plan_id, task_id = _create_study_plan_task(
+        engine,
+        task_type="practice",
+        skill_code=VOCABULARY_CODE,
+        question_count=3,
+    )
+
+    response = client.post(
+        f"/study-plans/{plan_id}/tasks/{task_id}/quiz-sessions",
+        headers=headers,
+    )
+
+    assert response.status_code == 409
+
+    with Session(engine) as session:
+        quiz_count = session.scalar(
+            select(func.count()).select_from(QuizSession)
+        )
+        item_count = session.scalar(
+            select(func.count()).select_from(QuizItem)
+        )
+
+        assert quiz_count == 0
+        assert item_count == 0
+
+@pytest.mark.parametrize(
+    ("correct_answers", "expected_task_status"),
+    [
+        (2, "completed"),
+        (1, "pending"),
+    ],
+)
+def test_submit_study_plan_quiz_updates_task_status(
+    quiz_client: tuple[TestClient, Engine, dict[str, str]],
+    correct_answers: int,
+    expected_task_status: str,
+) -> None:
+    """Task completion follows the configured 80% threshold."""
+
+    client, engine, headers = quiz_client
+
+    plan_id, task_id = _create_study_plan_task(
+        engine,
+        task_type="practice",
+        skill_code=GRAMMAR_CODE,
+        question_count=2,
+    )
+
+    create_response = client.post(
+        f"/study-plans/{plan_id}/tasks/{task_id}/quiz-sessions",
+        headers=headers,
+    )
+
+    assert create_response.status_code == 201
+
+    quiz_data = create_response.json()
+    items = quiz_data["items"]
+
+    answers = []
+
+    for index, item in enumerate(items):
+        selected_key = (
+            "B" if index < correct_answers else "A"
+        )
+
+        answers.append(
+            {
+                "quiz_item_id": item["id"],
+                "selected_option_key": selected_key,
+                "time_spent_seconds": 10,
+            }
+        )
+
+    submit_response = client.post(
+        f"/quiz-sessions/{quiz_data['id']}/submit",
+        json={"answers": answers},
+        headers=headers,
+    )
+
+    assert submit_response.status_code == 200
+
+    result = submit_response.json()
+    assert result["correct_count"] == correct_answers
+    assert result["total_questions"] == 2
+
+    with Session(engine) as session:
+        task = session.get(StudyPlanTask, task_id)
+        saved_quiz = session.get(QuizSession, quiz_data["id"])
+
+        assert task is not None
+        assert saved_quiz is not None
+
+        assert task.status == expected_task_status
+        assert saved_quiz.status == "submitted"
+
+        attempts = session.scalars(
+            select(Attempt)
+            .join(
+                QuizItem,
+                Attempt.quiz_item_id == QuizItem.id,
+            )
+            .where(
+                QuizItem.quiz_session_id == quiz_data["id"]
+            )
+        ).all()
+
+        assert len(attempts) == 2
+
+
+def test_independent_quiz_does_not_complete_study_plan_task(
+    quiz_client: tuple[TestClient, Engine, dict[str, str]],
+) -> None:
+    """An independent quiz must not update a Study Plan task."""
+
+    client, engine, headers = quiz_client
+
+    _, task_id = _create_study_plan_task(
+        engine,
+        task_type="practice",
+        skill_code=GRAMMAR_CODE,
+        question_count=2,
+    )
+
+    create_response = client.post(
+        "/quiz-sessions",
+        json={"question_count": 2},
+        headers=headers,
+    )
+
+    assert create_response.status_code == 201
+
+    quiz_data = create_response.json()
+
+    submit_response = client.post(
+        f"/quiz-sessions/{quiz_data['id']}/submit",
+        json={
+            "answers": [
+                {
+                    "quiz_item_id": item["id"],
+                    "selected_option_key": "B",
+                }
+                for item in quiz_data["items"]
+            ]
+        },
+        headers=headers,
+    )
+
+    assert submit_response.status_code == 200
+
+    with Session(engine) as session:
+        task = session.get(StudyPlanTask, task_id)
+        saved_quiz = session.get(QuizSession, quiz_data["id"])
+
+        assert task is not None
+        assert saved_quiz is not None
+
+        assert task.status == "pending"
+        assert saved_quiz.study_plan_task_id is None
