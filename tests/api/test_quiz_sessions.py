@@ -1,4 +1,4 @@
-
+﻿
 """Integration tests for POST /quiz-sessions."""
 
 from collections.abc import Iterator
@@ -292,6 +292,8 @@ def test_create_quiz_session_saves_items_and_hides_answers(
             "difficulty",
             "options",
             "skill_codes",
+            "part",
+            "passage",
         }
         assert len(item["options"]) == 4
         assert [

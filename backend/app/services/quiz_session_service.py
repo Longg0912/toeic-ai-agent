@@ -1,5 +1,9 @@
+"""Shared business logic for creating TOEIC Reading (Part 5-7) quiz sessions."""
 
-"""Shared business logic for creating TOEIC Part 5 quiz sessions."""
+from __future__ import annotations
+
+import random
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
@@ -10,13 +14,22 @@ from backend.app.db.models import (
     QuestionSkill,
     QuizItem,
     QuizSession,
+    ReadingPassage,
     Skill,
 )
 from backend.app.schemas.questions import Part5OptionPublic
 from backend.app.schemas.quiz_sessions import (
     QuizSessionCreateResponse,
     QuizSessionItemPublic,
+    ReadingPassagePublic,
 )
+
+
+FULL_READING_TEST_DISTRIBUTION: dict[int, int] = {
+    5: 30,
+    6: 16,
+    7: 54,
+}
 
 
 class InsufficientQuizQuestionsError(Exception):
@@ -27,30 +40,44 @@ class InsufficientQuizQuestionsError(Exception):
         *,
         requested: int,
         available: int,
+        message: str | None = None,
     ) -> None:
         self.requested = requested
         self.available = available
         super().__init__(
-            "Not enough eligible TOEIC Part 5 questions."
+            message or "Not enough eligible TOEIC Reading questions."
         )
 
 
-def create_quiz_session_for_user(
+def _serialize_passage(
+    passage: ReadingPassage | None,
+) -> dict[str, Any] | None:
+    """Serialize a ReadingPassage ORM object for frozen quiz snapshots."""
+    if passage is None:
+        return None
+
+    return {
+        "id": passage.id,
+        "part": passage.part,
+        "title": passage.title,
+        "passage_type": passage.passage_type,
+        "content": passage.content,
+        "documents_json": passage.documents_json,
+    }
+
+
+def _select_questions_for_part(
     db: Session,
     *,
-    user_id: int,
+    part: int,
     question_count: int,
     skill_code: str | None = None,
-    study_plan_task_id: int | None = None,
-) -> QuizSessionCreateResponse:
-    """Create a quiz session and its frozen question snapshots.
+) -> list[Question]:
+    """Select eligible questions for a given Reading part.
 
-    This function is shared by independent quiz creation and
-    Study Plan task quiz creation.
-
-    It commits the session and all quiz items atomically.
+    For Part 6 and Part 7, questions sharing a passage are kept grouped
+    together and ordered by question_order.
     """
-
     questions_with_four_options = (
         select(QuestionOption.question_id)
         .group_by(QuestionOption.question_id)
@@ -58,7 +85,7 @@ def create_quiz_session_for_user(
     )
 
     filters = [
-        Question.part == 5,
+        Question.part == part,
         Question.review_status == "approved",
         Question.usage_permission_status == "granted",
         Question.visibility == "public",
@@ -74,45 +101,98 @@ def create_quiz_session_for_user(
             )
             .where(Skill.code == skill_code)
         )
-
-        filters.append(
-            Question.id.in_(matching_question_ids)
-        )
+        filters.append(Question.id.in_(matching_question_ids))
 
     total_available = (
-        db.scalar(
-            select(func.count(Question.id)).where(*filters)
-        )
-        or 0
+        db.scalar(select(func.count(Question.id)).where(*filters)) or 0
     )
 
     if total_available < question_count:
         raise InsufficientQuizQuestionsError(
             requested=question_count,
             available=total_available,
+            message=f"Not enough eligible TOEIC Part {part} questions.",
         )
 
+    if part == 5:
+        statement = (
+            select(Question)
+            .where(*filters)
+            .options(
+                selectinload(Question.options),
+                selectinload(Question.skill_links).joinedload(
+                    QuestionSkill.skill
+                ),
+            )
+            .order_by(func.random())
+            .limit(question_count)
+        )
+        questions = list(db.scalars(statement).all())
+        if len(questions) < question_count:
+            raise InsufficientQuizQuestionsError(
+                requested=question_count,
+                available=len(questions),
+                message=f"Not enough eligible TOEIC Part {part} questions.",
+            )
+        return questions
+
+    # Part 6 & Part 7: load eligible questions with passages and group by passage_id.
     statement = (
         select(Question)
         .where(*filters)
         .options(
             selectinload(Question.options),
-            selectinload(
-                Question.skill_links
-            ).joinedload(QuestionSkill.skill),
+            selectinload(Question.passage),
+            selectinload(Question.skill_links).joinedload(
+                QuestionSkill.skill
+            ),
         )
-        .order_by(func.random())
-        .limit(question_count)
     )
+    all_eligible = list(db.scalars(statement).all())
 
-    questions = db.scalars(statement).all()
+    groups: dict[int | None, list[Question]] = {}
+    for q in all_eligible:
+        groups.setdefault(q.passage_id, []).append(q)
 
-    if len(questions) < question_count:
+    passage_buckets: list[list[Question]] = []
+    for passage_id, qs in groups.items():
+        if passage_id is not None:
+            qs.sort(key=lambda item: (item.question_order or 0, item.id))
+            passage_buckets.append(qs)
+        else:
+            for orphan in qs:
+                passage_buckets.append([orphan])
+
+    random.shuffle(passage_buckets)
+
+    selected: list[Question] = []
+    for bucket in passage_buckets:
+        remaining = question_count - len(selected)
+        if remaining <= 0:
+            break
+        if len(bucket) <= remaining:
+            selected.extend(bucket)
+        else:
+            selected.extend(bucket[:remaining])
+
+    if len(selected) < question_count:
         raise InsufficientQuizQuestionsError(
             requested=question_count,
-            available=len(questions),
+            available=len(selected),
+            message=f"Not enough eligible TOEIC Part {part} questions.",
         )
 
+    return selected
+
+
+def _persist_quiz_session(
+    db: Session,
+    *,
+    user_id: int,
+    questions: list[Question],
+    study_plan_task_id: int | None = None,
+) -> QuizSessionCreateResponse:
+    """Persist a QuizSession and its frozen QuizItem snapshots atomically."""
     try:
         quiz_session = QuizSession(
             user_id=user_id,
@@ -128,6 +208,7 @@ def create_quiz_session_for_user(
                 Question,
                 list[Part5OptionPublic],
                 list[str],
+                ReadingPassagePublic | None,
             ]
         ] = []
 
@@ -146,18 +227,19 @@ def create_quiz_session_for_user(
             ]
 
             skill_codes = sorted(
-                {
-                    link.skill.code
-                    for link in question.skill_links
-                }
+                {link.skill.code for link in question.skill_links}
             )
 
+            passage_data = _serialize_passage(question.passage)
+
             question_snapshot = {
+                "part": question.part,
                 "content": question.content,
                 "difficulty": question.difficulty,
                 "options": options_data,
                 "skill_codes": skill_codes,
                 "explanation": question.explanation,
+                "passage": passage_data,
             }
 
             quiz_item = QuizItem(
@@ -171,9 +253,13 @@ def create_quiz_session_for_user(
             db.add(quiz_item)
 
             public_options = [
-                Part5OptionPublic(**option)
-                for option in options_data
+                Part5OptionPublic(**option) for option in options_data
             ]
+            public_passage = (
+                ReadingPassagePublic(**passage_data)
+                if passage_data is not None
+                else None
+            )
 
             prepared_items.append(
                 (
@@ -181,6 +267,7 @@ def create_quiz_session_for_user(
                     question,
                     public_options,
                     skill_codes,
+                    public_passage,
                 )
             )
 
@@ -191,16 +278,19 @@ def create_quiz_session_for_user(
                 id=quiz_item.id,
                 question_id=question.id,
                 position=quiz_item.position,
+                part=question.part,
                 content=question.content,
                 difficulty=question.difficulty,
                 options=public_options,
                 skill_codes=skill_codes,
+                passage=public_passage,
             )
             for (
                 quiz_item,
                 question,
                 public_options,
                 skill_codes,
+                public_passage,
             ) in prepared_items
         ]
 
@@ -219,3 +309,51 @@ def create_quiz_session_for_user(
     except Exception:
         db.rollback()
         raise
+
+
+def create_quiz_session_for_user(
+    db: Session,
+    *,
+    user_id: int,
+    question_count: int,
+    part: int = 5,
+    skill_code: str | None = None,
+    study_plan_task_id: int | None = None,
+) -> QuizSessionCreateResponse:
+    """Create a TOEIC Reading practice session (Part 5, 6, or 7)."""
+    questions = _select_questions_for_part(
+        db,
+        part=part,
+        question_count=question_count,
+        skill_code=skill_code,
+    )
+
+    return _persist_quiz_session(
+        db,
+        user_id=user_id,
+        questions=questions,
+        study_plan_task_id=study_plan_task_id,
+    )
+
+
+def create_full_reading_test_for_user(
+    db: Session,
+    *,
+    user_id: int,
+) -> QuizSessionCreateResponse:
+    """Create a standard 100-question TOEIC Reading test (30 P5 + 16 P6 + 54 P7)."""
+    all_questions: list[Question] = []
+
+    for part, count in FULL_READING_TEST_DISTRIBUTION.items():
+        part_questions = _select_questions_for_part(
+            db,
+            part=part,
+            question_count=count,
+        )
+        all_questions.extend(part_questions)
+
+    return _persist_quiz_session(
+        db,
+        user_id=user_id,
+        questions=all_questions,
+    )

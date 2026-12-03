@@ -48,3 +48,5 @@ __all__ = [
     "StudyPlan",
     "StudyPlanTask",
 ]
+
+from backend.app.db.models.core import ReadingPassage

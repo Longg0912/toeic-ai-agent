@@ -1,4 +1,4 @@
-"""API for creating and reviewing TOEIC Part 5 practice sessions."""
+"""API for creating and reviewing TOEIC Reading (Part 5-7) practice sessions."""
 
 from datetime import datetime, timezone
 from typing import Annotated
@@ -24,13 +24,14 @@ from backend.app.schemas.quiz_sessions import (
     QuizSessionDetailResponse,
     QuizSessionHistoryItemPublic,
     QuizSessionHistoryListResponse,
-    QuizSessionItemPublic,
     QuizSessionSubmitItemPublic,
     QuizSessionSubmitRequest,
     QuizSessionSubmitResponse,
+    ReadingPassagePublic,
 )
 from backend.app.services.quiz_session_service import (
     InsufficientQuizQuestionsError,
+    create_full_reading_test_for_user,
     create_quiz_session_for_user,
 )
 from backend.app.services.study_plan_quiz_service import (
@@ -48,21 +49,50 @@ router = APIRouter(tags=["Quiz Sessions"])
     "/quiz-sessions",
     response_model=QuizSessionCreateResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Create a TOEIC Part 5 practice session",
+    summary="Create a TOEIC Reading (Part 5-7) practice session",
 )
 def create_quiz_session(
     payload: QuizSessionCreateRequest,
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> QuizSessionCreateResponse:
-    """Create an independent Part 5 practice session."""
+    """Create an independent Reading practice session."""
 
     try:
         return create_quiz_session_for_user(
             db,
             user_id=current_user.id,
             question_count=payload.question_count,
+            part=payload.part,
             skill_code=payload.skill_code,
+        )
+    except InsufficientQuizQuestionsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": str(exc),
+                "requested": exc.requested,
+                "available": exc.available,
+            },
+        ) from exc
+
+
+@router.post(
+    "/quiz-sessions/full-reading-test",
+    response_model=QuizSessionCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a standard 100-question TOEIC Reading Full Test",
+)
+def create_full_reading_test(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> QuizSessionCreateResponse:
+    """Create a 100-question Reading Full Test (30 Part 5 + 16 Part 6 + 54 Part 7)."""
+
+    try:
+        return create_full_reading_test_for_user(
+            db,
+            user_id=current_user.id,
         )
     except InsufficientQuizQuestionsError as exc:
         raise HTTPException(
@@ -87,7 +117,7 @@ def create_study_plan_task_quiz_session(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> QuizSessionCreateResponse:
-    """Start a Part 5 quiz using settings derived from an owned task."""
+    """Start a quiz using settings derived from an owned task."""
 
     try:
         task = get_task_for_quiz_start(
@@ -153,7 +183,7 @@ def create_study_plan_task_quiz_session(
     "/quiz-sessions/{session_id}/submit",
     response_model=QuizSessionSubmitResponse,
     status_code=status.HTTP_200_OK,
-    summary="Submit and grade a TOEIC Part 5 quiz session",
+    summary="Submit and grade a TOEIC Reading quiz session",
 )
 def submit_quiz_session(
     session_id: int,
@@ -163,8 +193,6 @@ def submit_quiz_session(
 ) -> QuizSessionSubmitResponse:
     """Grade a completed set of answers and save the attempts."""
 
-    # 1. Only the owner can access the session.
-    # Return 404 for both missing sessions and sessions owned by others.
     quiz_session = db.scalar(
         select(QuizSession)
         .where(
@@ -180,14 +208,12 @@ def submit_quiz_session(
             detail="Quiz session not found.",
         )
 
-    # 2. A session can only be submitted once.
     if quiz_session.status != "in_progress":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Quiz session has already been submitted or is not active.",
         )
 
-    # 3. Check that every quiz item has exactly one answer.
     session_items = sorted(
         quiz_session.items,
         key=lambda item: item.position,
@@ -217,7 +243,6 @@ def submit_quiz_session(
         for answer in payload.answers
     }
 
-    # 4. Validate options and grade using the frozen answer-key snapshot.
     now = datetime.now(timezone.utc)
     attempts: list[Attempt] = []
     result_items: list[QuizSessionSubmitItemPublic] = []
@@ -243,8 +268,6 @@ def submit_quiz_session(
                 ),
             )
 
-        # The answer key comes from the server-side snapshot,
-        # never from the submitted request or current question record.
         correct_option_key = item.answer_key_snapshot
         is_correct = (
             answer.selected_option_key == correct_option_key
@@ -266,15 +289,24 @@ def submit_quiz_session(
             )
         )
 
+        raw_passage = snapshot.get("passage")
+        passage = (
+            ReadingPassagePublic(**raw_passage)
+            if isinstance(raw_passage, dict)
+            else None
+        )
+
         result_items.append(
             QuizSessionSubmitItemPublic(
                 quiz_item_id=item.id,
                 question_id=item.question_id,
                 position=item.position,
+                part=snapshot.get("part", 5),
                 content=snapshot["content"],
                 difficulty=snapshot.get("difficulty"),
                 options=snapshot_options,
                 skill_codes=snapshot.get("skill_codes", []),
+                passage=passage,
                 selected_option_key=answer.selected_option_key,
                 correct_option_key=correct_option_key,
                 is_correct=is_correct,
@@ -282,7 +314,6 @@ def submit_quiz_session(
             )
         )
 
-    # 5. Calculate the score and prepare the response.
     total_questions = len(session_items)
 
     response_data = QuizSessionSubmitResponse(
@@ -300,12 +331,10 @@ def submit_quiz_session(
         items=result_items,
     )
 
-    # 6. Save all attempts and update the session in one transaction.
     quiz_session.status = "submitted"
     quiz_session.finished_at = now
     db.add_all(attempts)
-    # If this session belongs to a Study Plan task,
-    # evaluate task completion in the same transaction.
+
     if quiz_session.study_plan_task_id is not None:
         complete_task_if_threshold_met(
             db,
@@ -333,7 +362,6 @@ def _build_quiz_session_history_item(
 
     question_count = len(quiz_session.items)
 
-    # The first attempt represents the original submitted answer.
     first_attempts = []
     for item in quiz_session.items:
         attempt = next(
@@ -359,7 +387,6 @@ def _build_quiz_session_history_item(
             else 0.0
         )
     else:
-        # Do not reveal scores for unfinished or abandoned sessions.
         correct_count = None
         accuracy_percent = None
 
@@ -457,8 +484,6 @@ def get_quiz_session_detail(
         )
     )
 
-    # Use the same response for a nonexistent session and another
-    # user's session, so the endpoint does not disclose ownership.
     if quiz_session is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -477,6 +502,12 @@ def get_quiz_session_detail(
             Part5OptionPublic(**option)
             for option in snapshot.get("options", [])
         ]
+        raw_passage = snapshot.get("passage")
+        passage = (
+            ReadingPassagePublic(**raw_passage)
+            if isinstance(raw_passage, dict)
+            else None
+        )
 
         first_attempt = next(
             (
@@ -501,7 +532,6 @@ def get_quiz_session_detail(
             )
             explanation = snapshot.get("explanation")
         else:
-            # Never expose the answer key or explanation mid-quiz.
             selected_option_key = None
             correct_option_key = None
             is_correct = None
@@ -512,10 +542,12 @@ def get_quiz_session_detail(
                 quiz_item_id=item.id,
                 question_id=item.question_id,
                 position=item.position,
+                part=snapshot.get("part", 5),
                 content=snapshot["content"],
                 difficulty=snapshot.get("difficulty"),
                 options=options,
                 skill_codes=snapshot.get("skill_codes", []),
+                passage=passage,
                 selected_option_key=selected_option_key,
                 correct_option_key=correct_option_key,
                 is_correct=is_correct,
