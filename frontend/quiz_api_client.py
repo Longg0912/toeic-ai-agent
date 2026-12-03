@@ -1,4 +1,3 @@
-
 """HTTP client for TOEIC quiz session APIs."""
 
 import os
@@ -205,8 +204,16 @@ class QuizAPIClient:
         self,
         question_count: int = 10,
         skill_code: str | None = None,
+        part: int = 5,
     ) -> dict[str, Any]:
-        """Create a TOEIC Part 5 practice session."""
+        """Create a TOEIC Reading (Part 5-7) practice session."""
+        if (
+            isinstance(part, bool)
+            or not isinstance(part, int)
+            or part not in (5, 6, 7)
+        ):
+            raise ValueError("part phải là 5, 6 hoặc 7.")
+
         if (
             isinstance(question_count, bool)
             or not isinstance(question_count, int)
@@ -217,6 +224,9 @@ class QuizAPIClient:
         payload: dict[str, Any] = {
             "question_count": question_count,
         }
+
+        if part != 5:
+            payload["part"] = part
 
         if skill_code is not None:
             normalized_skill_code = skill_code.strip()
@@ -231,6 +241,14 @@ class QuizAPIClient:
             "/quiz-sessions",
             payload=payload,
         )
+
+    def create_full_reading_test(self) -> dict[str, Any]:
+        """Create a standard 100-question TOEIC Reading Full Test."""
+        return self._request(
+            "POST",
+            "/quiz-sessions/full-reading-test",
+        )
+
     def create_session_for_study_plan_task(
         self,
         plan_id: int,
@@ -245,6 +263,7 @@ class QuizAPIClient:
             "POST",
             f"/study-plans/{plan_id}/tasks/{task_id}/quiz-sessions",
         )
+
     def submit_session(
         self,
         session_id: int,

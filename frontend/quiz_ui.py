@@ -1,15 +1,16 @@
-"""Streamlit UI for TOEIC Part 5 practice and quiz history."""
+"""Streamlit UI for TOEIC Reading (Part 5-7) practice, Full Test, and history."""
 
+from datetime import datetime, timezone
 from typing import Any
 
 import streamlit as st
 
 from frontend.auth_ui import get_active_token
 from frontend.quiz_api_client import QuizAPIClient, QuizAPIError
-from frontend.tutor_api_client import TutorAPIClient, TutorAPIError
 from frontend.text_selection_component import (
     render_text_selection_component,
 )
+from frontend.tutor_api_client import TutorAPIClient, TutorAPIError
 
 ACTIVE_QUIZ_KEY = "toeic_active_quiz"
 RESULT_KEY = "toeic_quiz_result"
@@ -20,6 +21,21 @@ TUTOR_EXPLANATIONS_KEY = "toeic_tutor_explanations"
 # Text Selection AI Tutor state
 SELECTION_CHATS_KEY = "toeic_selection_chats"
 SELECTION_EVENTS_KEY = "toeic_selection_events"
+
+FULL_READING_TEST_MINUTES = 75
+
+PART_OPTIONS = [
+    ("Part 5 — Hoàn thành câu (Incomplete Sentences)", 5),
+    ("Part 6 — Hoàn thành đoạn văn (Text Completion)", 6),
+    ("Part 7 — Đọc hiểu đoạn văn (Reading Comprehension)", 7),
+]
+
+PASSAGE_TYPE_LABELS = {
+    "text_completion": "Part 6 · Hoàn thành đoạn văn",
+    "single": "Part 7 · Đoạn đơn (Single Passage)",
+    "double": "Part 7 · Đoạn đôi (Double Passage)",
+    "triple": "Part 7 · Đoạn ba (Triple Passage)",
+}
 
 SKILL_OPTIONS = [
     ("Tất cả kỹ năng", None),
@@ -52,6 +68,13 @@ SKILL_OPTIONS = [
     ),
     ("Ngữ pháp - Câu giả định", "GRAMMAR_SUBJUNCTIVE"),
     ("Từ vựng - Kinh doanh", "VOCAB_BUSINESS"),
+    ("Đọc hiểu - Hoàn thành đoạn văn (Part 6)", "READING_TEXT_COMPLETION"),
+    ("Đọc hiểu - Điền câu vào đoạn văn", "READING_SENTENCE_INSERTION"),
+    ("Đọc hiểu - Ý chính & mục đích", "READING_MAIN_IDEA"),
+    ("Đọc hiểu - Thông tin chi tiết", "READING_DETAIL"),
+    ("Đọc hiểu - Suy luận & ngụ ý", "READING_INFERENCE"),
+    ("Đọc hiểu - Từ vựng trong ngữ cảnh", "READING_VOCAB_IN_CONTEXT"),
+    ("Đọc hiểu - Liên kết đa đoạn văn", "READING_CROSS_TEXT"),
 ]
 
 
@@ -71,21 +94,28 @@ def _get_client(api_base_url: str, token: str) -> QuizAPIClient:
 
 
 def _render_create_form(api_base_url: str, token: str) -> None:
-    """Display the form used to create a new practice session."""
-    st.subheader("Bắt đầu bài luyện")
+    """Display forms to start a Reading Practice session or Full Reading Test."""
+    st.subheader("Luyện tập theo từng Part")
+
+    part_labels = [label for label, _ in PART_OPTIONS]
+    part_lookup = {label: part for label, part in PART_OPTIONS}
 
     skill_labels = [label for label, _ in SKILL_OPTIONS]
-    skill_codes = {
-        label: code for label, code in SKILL_OPTIONS
-    }
+    skill_codes = {label: code for label, code in SKILL_OPTIONS}
 
     with st.form("toeic_create_session_form"):
+        selected_part_label = st.selectbox(
+            "Chọn phần thi (Reading Part 5–7)",
+            options=part_labels,
+            index=0,
+        )
+
         question_count = st.slider(
             "Số câu hỏi",
             min_value=1,
             max_value=50,
             value=10,
-            help="Số câu hỏi Part 5 trong bài luyện.",
+            help="Số câu hỏi trong bài luyện tập.",
         )
 
         selected_skill = st.selectbox(
@@ -100,28 +130,48 @@ def _render_create_form(api_base_url: str, token: str) -> None:
             use_container_width=True,
         )
 
-    if not start_clicked:
-        return
+    if start_clicked:
+        selected_part = part_lookup[selected_part_label]
+        skill_code = skill_codes[selected_skill]
 
-    skill_code = skill_codes[selected_skill]
+        try:
+            with _get_client(api_base_url, token) as client:
+                session_data = client.create_session(
+                    question_count=question_count,
+                    skill_code=skill_code,
+                    part=selected_part,
+                )
+        except (QuizAPIError, ValueError) as exc:
+            st.error(str(exc))
+            return
 
-    try:
-        with _get_client(api_base_url, token) as client:
-            session_data = client.create_session(
-                question_count=question_count,
-                skill_code=skill_code,
-            )
-    except (QuizAPIError, ValueError) as exc:
-        st.error(str(exc))
-        return
+        st.session_state[ACTIVE_QUIZ_KEY] = session_data
+        st.session_state[RESULT_KEY] = None
+        st.session_state[DETAIL_KEY] = None
+        st.rerun()
 
-    st.session_state[ACTIVE_QUIZ_KEY] = session_data
-    st.session_state[RESULT_KEY] = None
+    st.divider()
+    st.subheader("Thi thử Full Test Reading (100 câu · 75 phút)")
+    st.caption(
+        "Cấu trúc chuẩn TOEIC Reading: 30 câu Part 5 + 16 câu Part 6 + 54 câu Part 7."
+    )
 
-    # A new session must not display an old session's review.
-    st.session_state[DETAIL_KEY] = None
+    if st.button(
+        "🎯 Bắt đầu Full Test Reading (100 câu)",
+        key="toeic_start_full_reading_test",
+        use_container_width=True,
+    ):
+        try:
+            with _get_client(api_base_url, token) as client:
+                session_data = client.create_full_reading_test()
+        except (QuizAPIError, ValueError) as exc:
+            st.error(str(exc))
+            return
 
-    st.rerun()
+        st.session_state[ACTIVE_QUIZ_KEY] = session_data
+        st.session_state[RESULT_KEY] = None
+        st.session_state[DETAIL_KEY] = None
+        st.rerun()
 
 
 def _build_selection_context(
@@ -129,8 +179,9 @@ def _build_selection_context(
     *,
     session_id: int,
     item_id: int,
+    part_number: int = 5,
 ) -> dict[str, Any]:
-    """Build the API context for a selected Part 5 quiz snippet."""
+    """Build the API context for a selected Reading quiz snippet."""
 
     if (
         isinstance(session_id, bool)
@@ -161,7 +212,7 @@ def _build_selection_context(
         "source_type": source_type,
         "quiz_session_id": session_id,
         "quiz_item_id": item_id,
-        "part_number": 5,
+        "part_number": part_number if part_number in (5, 6, 7) else 5,
     }
 
     if isinstance(surrounding_text, str) and surrounding_text.strip():
@@ -176,6 +227,7 @@ def _render_selection_tutor(
     *,
     session_id: int,
     item_id: int,
+    part_number: int,
     selection: dict[str, str],
 ) -> None:
     """Render a multi-turn AI Tutor conversation for selected quiz text."""
@@ -189,12 +241,11 @@ def _render_selection_tutor(
         selection,
         session_id=session_id,
         item_id=item_id,
+        part_number=part_number,
     )
 
     thread = chats.get(chat_key)
 
-    # A different selected phrase starts a separate conversation so
-    # previous turns cannot accidentally be interpreted against new text.
     if (
         not isinstance(thread, dict)
         or thread.get("selection_context", {}).get("selected_text")
@@ -254,8 +305,6 @@ def _render_selection_tutor(
                         response = client.send_message(
                             message=prompt,
                             chat_session_id=thread.get("chat_session_id"),
-                            # Re-send the selected context on every turn.
-                            # The backend stores only the user's plain question.
                             selection_context=context,
                         )
 
@@ -278,12 +327,190 @@ def _render_selection_tutor(
                 st.rerun()
 
 
+def _render_passage_box(passage: dict[str, Any]) -> None:
+    """Render a Part 6 or Part 7 reading passage (single or multi-document)."""
+    p_type = passage.get("passage_type", "single")
+    badge = PASSAGE_TYPE_LABELS.get(p_type, f"Part {passage.get('part', '')}")
+    st.caption(badge)
+
+    title = passage.get("title")
+    if title:
+        st.markdown(f"**{title}**")
+
+    docs = passage.get("documents_json")
+    if isinstance(docs, list) and len(docs) > 1:
+        tab_labels = [
+            doc.get("title") or f"Văn bản {idx + 1}"
+            for idx, doc in enumerate(docs)
+        ]
+        tabs = st.tabs(tab_labels)
+        for tab, doc in zip(tabs, docs):
+            with tab:
+                st.markdown(doc.get("content", ""))
+    else:
+        st.markdown(passage.get("content", ""))
+
+
+def _render_question_card(
+    api_base_url: str,
+    token: str,
+    session_id: int,
+    item: dict[str, Any],
+) -> None:
+    """Render one interactive question card with text selection and radio buttons."""
+    item_id = item["id"]
+    position = item["position"]
+    part_number = item.get("part", 5)
+    answer_key = f"toeic_answer_{session_id}_{item_id}"
+
+    with st.container(border=True):
+        st.markdown(f"**Câu {position} (Part {part_number})**")
+
+        options = [
+            {
+                "option_key": option["option_key"],
+                "content": option["content"],
+            }
+            for option in item.get("options", [])
+        ]
+
+        try:
+            selection_event = render_text_selection_component(
+                item["content"],
+                options,
+                key=f"toeic_selection_{session_id}_{item_id}",
+                height=240,
+            )
+        except (TypeError, ValueError) as exc:
+            st.error(
+                f"Không thể hiển thị vùng chọn văn bản: {exc}"
+            )
+            selection_event = None
+
+        event_key = f"{session_id}:{item_id}"
+        processed_events = st.session_state.get(
+            SELECTION_EVENTS_KEY,
+            {},
+        )
+
+        if not isinstance(processed_events, dict):
+            processed_events = {}
+
+        if (
+            selection_event is not None
+            and processed_events.get(event_key)
+            != selection_event["event_id"]
+        ):
+            processed_events[event_key] = selection_event["event_id"]
+            st.session_state[SELECTION_EVENTS_KEY] = processed_events
+
+            _render_selection_tutor(
+                api_base_url,
+                token,
+                session_id=session_id,
+                item_id=item_id,
+                part_number=part_number,
+                selection=selection_event,
+            )
+        else:
+            chats = st.session_state.get(SELECTION_CHATS_KEY, {})
+            thread = (
+                chats.get(event_key)
+                if isinstance(chats, dict)
+                else None
+            )
+
+            if isinstance(thread, dict):
+                _render_selection_tutor(
+                    api_base_url,
+                    token,
+                    session_id=session_id,
+                    item_id=item_id,
+                    part_number=part_number,
+                    selection=thread["selection_context"],
+                )
+
+        option_keys = [option["option_key"] for option in item.get("options", [])]
+
+        st.radio(
+            "Chọn đáp án (A/B/C/D)",
+            options=option_keys,
+            index=None,
+            format_func=lambda key: key,
+            horizontal=True,
+            key=answer_key,
+        )
+
+        skill_codes = item.get("skill_codes", [])
+        if skill_codes:
+            st.caption("Kỹ năng: " + ", ".join(skill_codes))
+
+
+def _group_quiz_items(
+    items: list[dict[str, Any]],
+) -> list[tuple[dict[str, Any] | None, list[dict[str, Any]]]]:
+    """Group consecutive items sharing the same passage ID for split-screen display."""
+    grouped: list[tuple[dict[str, Any] | None, list[dict[str, Any]]]] = []
+
+    for item in items:
+        passage = item.get("passage")
+        passage_id = passage.get("id") if isinstance(passage, dict) else None
+
+        if (
+            passage_id is not None
+            and grouped
+            and grouped[-1][0] is not None
+            and grouped[-1][0].get("id") == passage_id
+        ):
+            grouped[-1][1].append(item)
+        else:
+            grouped.append((passage if passage_id is not None else None, [item]))
+
+    return grouped
+
+
+def _render_timer_banner(quiz: dict[str, Any], total_items: int) -> None:
+    """Display elapsed and remaining time for a 100-question Full Reading Test."""
+    if total_items < 100:
+        return
+
+    started_raw = quiz.get("started_at")
+    if not isinstance(started_raw, str):
+        return
+
+    try:
+        started_dt = datetime.fromisoformat(started_raw.replace("Z", "+00:00"))
+        if started_dt.tzinfo is None:
+            started_dt = started_dt.replace(tzinfo=timezone.utc)
+        elapsed_seconds = max(
+            0,
+            int((datetime.now(timezone.utc) - started_dt).total_seconds()),
+        )
+        remaining_seconds = max(
+            0,
+            FULL_READING_TEST_MINUTES * 60 - elapsed_seconds,
+        )
+        rem_min, rem_sec = divmod(remaining_seconds, 60)
+        if remaining_seconds > 0:
+            st.info(
+                f"⏱️ Chế độ Full Test Reading (75 phút) · "
+                f"Thời gian còn lại: **{rem_min:02d}:{rem_sec:02d}**"
+            )
+        else:
+            st.warning(
+                "⏰ Đã hết thời gian tiêu chuẩn 75 phút. "
+                "Bạn vẫn có thể nộp bài để xem kết quả."
+            )
+    except ValueError:
+        return
+
+
 def _render_active_quiz(
     api_base_url: str,
     token: str,
     quiz: dict[str, Any],
 ) -> None:
-    """Render questions, text selection tutoring and answer submission."""
+    """Render questions (with split-screen for Part 6-7) and answer submission."""
 
     session_id = quiz["id"]
     items = sorted(
@@ -300,104 +527,45 @@ def _render_active_quiz(
         st.warning("Bài luyện hiện không có câu hỏi.")
         return
 
-    for item in items:
-        item_id = item["id"]
-        position = item["position"]
-        answer_key = f"toeic_answer_{session_id}_{item_id}"
+    _render_timer_banner(quiz, len(items))
 
-        with st.container(border=True):
-            st.markdown(f"**Câu {position}**")
+    grouped_blocks = _group_quiz_items(items)
 
-            options = [
-                {
-                    "option_key": option["option_key"],
-                    "content": option["content"],
-                }
-                for option in item.get("options", [])
-            ]
-
-            # This component must stay outside st.form so browser text
-            # selection can trigger a Streamlit rerun and return its value.
-            try:
-                selection_event = render_text_selection_component(
-                    item["content"],
-                    options,
-                    key=f"toeic_selection_{session_id}_{item_id}",
-                    height=260,
-                )
-            except (TypeError, ValueError) as exc:
-                st.error(
-                    "Không thể hiển thị vùng chọn văn bản: "
-                    f"{exc}"
-                )
-                selection_event = None
-
-            event_key = f"{session_id}:{item_id}"
-            processed_events = st.session_state.get(
-                SELECTION_EVENTS_KEY,
-                {},
-            )
-
-            if not isinstance(processed_events, dict):
-                processed_events = {}
-
-            if (
-                selection_event is not None
-                and processed_events.get(event_key)
-                != selection_event["event_id"]
-            ):
-                processed_events[event_key] = selection_event["event_id"]
-                st.session_state[SELECTION_EVENTS_KEY] = (
-                    processed_events
-                )
-
-                # The tutor helper starts a fresh thread when the selected
-                # text differs, while preserving a unique widget key.
-                _render_selection_tutor(
+    for passage, group_items in grouped_blocks:
+        if passage is None:
+            # Part 5 standalone questions
+            for item in group_items:
+                _render_question_card(
                     api_base_url,
                     token,
-                    session_id=session_id,
-                    item_id=item_id,
-                    selection=selection_event,
+                    session_id,
+                    item,
                 )
-
-            else:
-                chats = st.session_state.get(SELECTION_CHATS_KEY, {})
-                thread = (
-                    chats.get(event_key)
-                    if isinstance(chats, dict)
-                    else None
-                )
-
-                if isinstance(thread, dict):
-                    _render_selection_tutor(
-                        api_base_url,
-                        token,
-                        session_id=session_id,
-                        item_id=item_id,
-                        selection=thread["selection_context"],
-                    )
-
-            option_map = {
-                option["option_key"]: option["content"]
-                for option in item.get("options", [])
-            }
-            option_keys = list(option_map.keys())
-
-            st.radio(
-                "Chọn đáp án (A/B/C/D)",
-                options=option_keys,
-                index=None,
-                format_func=lambda key: key,
-                horizontal=True,
-                key=answer_key,
+        else:
+            # Part 6 & Part 7 split-screen layout: Passage (left) | Questions (right)
+            first_pos = group_items[0]["position"]
+            last_pos = group_items[-1]["position"]
+            range_label = (
+                f"Câu {first_pos}–{last_pos}"
+                if first_pos != last_pos
+                else f"Câu {first_pos}"
             )
+            with st.container(border=True):
+                st.markdown(f"#### 📖 {range_label}")
+                col_passage, col_questions = st.columns([1.15, 1])
 
-            skill_codes = item.get("skill_codes", [])
-            if skill_codes:
-                st.caption(
-                    "Kỹ năng: " + ", ".join(skill_codes)
-                )
+                with col_passage:
+                    with st.container(border=True):
+                        _render_passage_box(passage)
+
+                with col_questions:
+                    for item in group_items:
+                        _render_question_card(
+                            api_base_url,
+                            token,
+                            session_id,
+                            item,
+                        )
 
     submit_clicked = st.button(
         "Nộp bài và xem kết quả",
@@ -413,9 +581,7 @@ def _render_active_quiz(
     unanswered_positions: list[int] = []
 
     for item in items:
-        answer_key = (
-            f"toeic_answer_{session_id}_{item['id']}"
-        )
+        answer_key = f"toeic_answer_{session_id}_{item['id']}"
         selected_key = st.session_state.get(answer_key)
 
         if selected_key is None:
@@ -452,14 +618,12 @@ def _render_active_quiz(
     st.session_state[RESULT_KEY] = result
     st.session_state[ACTIVE_QUIZ_KEY] = None
 
-    # Clear the selected answers from this completed session.
     for item in items:
-        answer_key = (
-            f"toeic_answer_{session_id}_{item['id']}"
-        )
+        answer_key = f"toeic_answer_{session_id}_{item['id']}"
         st.session_state.pop(answer_key, None)
 
     st.rerun()
+
 
 def _render_review_items(
     items: list[dict[str, Any]],
@@ -470,7 +634,7 @@ def _render_review_items(
     session_id: int | None = None,
     view_context: str = "review",
 ) -> None:
-    """Display questions, review information and Gemini explanations."""
+    """Display questions, passages, review information and Gemini explanations."""
 
     tutor_cache = st.session_state.get(
         TUTOR_EXPLANATIONS_KEY,
@@ -480,12 +644,29 @@ def _render_review_items(
     if not isinstance(tutor_cache, dict):
         tutor_cache = {}
 
+    last_passage_id: int | None = None
+
     for item in sorted(
         items,
         key=lambda value: value["position"],
     ):
+        passage = item.get("passage")
+        if isinstance(passage, dict) and passage.get("id") != last_passage_id:
+            last_passage_id = passage.get("id")
+            passage_label = (
+                passage.get("title")
+                or f"Part {passage.get('part', '')}"
+            )
+            with st.expander(
+                f"📖 Đoạn văn ({passage_label})",
+                expanded=False,
+            ):
+                _render_passage_box(passage)
+
         with st.container(border=True):
-            st.markdown(f"**Câu {item['position']}**")
+            st.markdown(
+                f"**Câu {item['position']} (Part {item.get('part', 5)})**"
+            )
             st.write(item["content"])
 
             selected_key = item.get("selected_option_key")
@@ -521,25 +702,20 @@ def _render_review_items(
 
             skill_codes = item.get("skill_codes", [])
             if skill_codes:
-                st.caption(
-                    "Kỹ năng: " + ", ".join(skill_codes)
-                )
+                st.caption("Kỹ năng: " + ", ".join(skill_codes))
 
-            # Gemini Tutor is available only after submission.
             if not submitted:
                 continue
 
             question_id = item.get("question_id")
 
-            # Never substitute quiz_item_id for question_id.
             if (
                 isinstance(question_id, bool)
                 or not isinstance(question_id, int)
                 or question_id <= 0
             ):
                 st.warning(
-                    "Không tìm thấy question_id hợp lệ "
-                    "cho câu hỏi này."
+                    "Không tìm thấy question_id hợp lệ cho câu hỏi này."
                 )
                 continue
 
@@ -547,7 +723,6 @@ def _render_review_items(
                 continue
 
             cache_key = f"{session_id}:{question_id}"
-
             tutor_result = tutor_cache.get(cache_key)
 
             if tutor_result is None:
@@ -560,9 +735,7 @@ def _render_review_items(
                     use_container_width=True,
                 ):
                     try:
-                        with st.spinner(
-                            "Gemini đang phân tích câu hỏi..."
-                        ):
+                        with st.spinner("Gemini đang phân tích câu hỏi..."):
                             with TutorAPIClient(
                                 base_url=api_base_url,
                                 access_token=token,
@@ -576,10 +749,7 @@ def _render_review_items(
 
                     else:
                         tutor_cache[cache_key] = tutor_result
-                        st.session_state[
-                            TUTOR_EXPLANATIONS_KEY
-                        ] = tutor_cache
-
+                        st.session_state[TUTOR_EXPLANATIONS_KEY] = tutor_cache
                         st.rerun()
 
             else:
@@ -587,9 +757,7 @@ def _render_review_items(
                     "🤖 Gia sư Gemini giải thích",
                     expanded=True,
                 ):
-                    tutor_correct_key = tutor_result[
-                        "correct_option_key"
-                    ]
+                    tutor_correct_key = tutor_result["correct_option_key"]
 
                     if (
                         correct_key is not None
@@ -601,12 +769,8 @@ def _render_review_items(
                             "Hãy kiểm tra lại dữ liệu câu hỏi."
                         )
 
-                    st.markdown(
-                        "**Lời giải từ Gemini:**"
-                    )
-                    st.markdown(
-                        tutor_result["explanation"]
-                    )
+                    st.markdown("**Lời giải từ Gemini:**")
+                    st.markdown(tutor_result["explanation"])
 
 
 def _render_result(
@@ -637,7 +801,7 @@ def _render_result(
         api_base_url=api_base_url,
         token=token,
         session_id=result["session_id"],
-            view_context="result",
+        view_context="result",
     )
 
     if st.button(
@@ -654,12 +818,8 @@ def _history_label(item: dict[str, Any]) -> str:
         item["status"],
         item["status"],
     )
-
     started_at = item.get("started_at", "")
-
-    return (
-        f"Bài #{item['id']} · {status} · {started_at}"
-    )
+    return f"Bài #{item['id']} · {status} · {started_at}"
 
 
 def _render_history_detail(
@@ -687,10 +847,7 @@ def _render_history_detail(
         )
         accuracy = detail.get("accuracy_percent")
         if accuracy is not None:
-            col2.metric(
-                "Độ chính xác",
-                f"{accuracy:.2f}%",
-            )
+            col2.metric("Độ chính xác", f"{accuracy:.2f}%")
 
         _render_review_items(
             detail.get("items", []),
@@ -752,14 +909,12 @@ def _render_history(
         st.info("Bạn chưa có bài luyện nào.")
         return
 
-    status_labels = STATUS_LABELS
-
     rows = []
     for item in items:
         rows.append(
             {
                 "Mã bài": item["id"],
-                "Trạng thái": status_labels.get(
+                "Trạng thái": STATUS_LABELS.get(
                     item["status"],
                     item["status"],
                 ),
@@ -777,9 +932,7 @@ def _render_history(
         hide_index=True,
     )
 
-    item_by_id = {
-        item["id"]: item for item in items
-    }
+    item_by_id = {item["id"]: item for item in items}
 
     selected_session_id = st.selectbox(
         "Chọn bài luyện muốn xem lại",
@@ -796,9 +949,7 @@ def _render_history(
     ):
         try:
             with _get_client(api_base_url, token) as client:
-                detail = client.get_session(
-                    selected_session_id
-                )
+                detail = client.get_session(selected_session_id)
         except (QuizAPIError, ValueError) as exc:
             st.error(str(exc))
         else:
@@ -806,10 +957,7 @@ def _render_history(
 
     detail = st.session_state.get(DETAIL_KEY)
 
-    if (
-        detail
-        and detail.get("id") == selected_session_id
-    ):
+    if detail and detail.get("id") == selected_session_id:
         _render_history_detail(
             detail,
             api_base_url,
@@ -827,7 +975,7 @@ def render_quiz_interface(api_base_url: str) -> None:
         )
         return
 
-    st.header("📝 Luyện thi TOEIC Part 5")
+    st.header("📝 Luyện thi TOEIC Reading (Part 5–7)")
 
     practice_tab, history_tab = st.tabs(
         ["Luyện tập", "Lịch sử bài làm"]
