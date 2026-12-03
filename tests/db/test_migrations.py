@@ -1,4 +1,4 @@
-"""Tests for Alembic migrations on an isolated SQLite database."""
+﻿"""Tests for Alembic migrations on an isolated SQLite database."""
 
 from collections.abc import Iterator
 from pathlib import Path
@@ -65,6 +65,7 @@ def test_migration_creates_core_tables(
         "student_profiles",
         "skills",
         "questions",
+        "reading_passages",
         "question_options",
         "question_skills",
 

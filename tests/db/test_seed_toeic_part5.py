@@ -1,4 +1,4 @@
-"""Tests for idempotent TOEIC Part 5 seed data."""
+﻿"""Tests for idempotent TOEIC Part 5 seed data."""
 
 from __future__ import annotations
 
@@ -101,7 +101,7 @@ def test_seed_creates_expected_draft_data(
 
     counts = table_counts(seed_engine)
 
-    assert counts["skills"] == 17
+    assert counts["skills"] == 24
     assert counts["questions"] == 6
     assert counts["question_options"] == 24
     assert counts["question_skills"] == 7
@@ -174,7 +174,7 @@ def test_seed_does_not_overwrite_existing_explanation(
     """A repeated seed run must preserve a manually edited explanation."""
 
     seed_demo_data(seed_engine)
-    custom_explanation = "Lời giải đã được biên tập thủ công."
+    custom_explanation = "Lá»i giáº£i Ä‘Ã£ Ä‘Æ°á»£c biÃªn táº­p thá»§ cÃ´ng."
 
     with Session(seed_engine) as session:
         question = session.scalar(
@@ -247,7 +247,7 @@ def test_backfill_preserves_custom_explanation(
 
     seed_demo_data(seed_engine)
 
-    custom_explanation = "Lời giải riêng do người dùng chỉnh sửa."
+    custom_explanation = "Lá»i giáº£i riÃªng do ngÆ°á»i dÃ¹ng chá»‰nh sá»­a."
 
     with Session(seed_engine) as session:
         questions = session.scalars(select(Question)).all()
@@ -373,7 +373,7 @@ def test_seed_rolls_back_if_content_already_exists(
     assert counts["questions"] == 1
 
     # Skills inserted before the conflict were rolled back.
-    assert counts["skills"] == 12
+    assert counts["skills"] == 19
 
     assert counts["question_options"] == 0
     assert counts["question_skills"] == 0

@@ -1,4 +1,4 @@
-"""Idempotent seed for synthetic TOEIC Part 5 demo data.
+﻿"""Idempotent seed for synthetic TOEIC Part 5 demo data.
 
 This script:
 - Requires the expected Alembic revision.
@@ -32,7 +32,7 @@ from backend.app.db.models import (
 from backend.app.db.session import engine as application_engine
 
 
-EXPECTED_REVISION = "c8d4a1f92b70"
+EXPECTED_REVISION = "d9a5b2e83c10"
 
 SEED_SOURCE_NAME = "TOEIC Tutor Agent synthetic Part 5 seed"
 
@@ -115,11 +115,11 @@ QUESTIONS: tuple[QuestionSeed, ...] = (
         ),
         correct_option_key="B",
         explanation=(
-            "Đáp án B – detailed. Chỗ trống đứng trước danh từ “proposal”, nên cần tính "
-            "từ bổ nghĩa cho danh từ: “a detailed proposal” (một bản đề xuất chi tiết). A "
-            "“detail” là danh từ hoặc động từ; C “detailing” là dạng V-ing, không phù hợp "
-            "vị trí này; D “details” là danh từ số nhiều hoặc động từ chia ngôi thứ ba số "
-            "ít."
+            "ÄÃ¡p Ã¡n B â€“ detailed. Chá»— trá»‘ng Ä‘á»©ng trÆ°á»›c danh tá»« â€œproposalâ€, nÃªn cáº§n tÃ­nh "
+            "tá»« bá»• nghÄ©a cho danh tá»«: â€œa detailed proposalâ€ (má»™t báº£n Ä‘á» xuáº¥t chi tiáº¿t). A "
+            "â€œdetailâ€ lÃ  danh tá»« hoáº·c Ä‘á»™ng tá»«; C â€œdetailingâ€ lÃ  dáº¡ng V-ing, khÃ´ng phÃ¹ há»£p "
+            "vá»‹ trÃ­ nÃ y; D â€œdetailsâ€ lÃ  danh tá»« sá»‘ nhiá»u hoáº·c Ä‘á»™ng tá»« chia ngÃ´i thá»© ba sá»‘ "
+            "Ã­t."
         ),
         skill_codes=(
             "GRAMMAR_WORD_FORM",
@@ -141,11 +141,11 @@ QUESTIONS: tuple[QuestionSeed, ...] = (
         ),
         correct_option_key="B",
         explanation=(
-            "Đáp án B – had finalized. “By the time the meeting began” xác định một mốc "
-            "trong quá khứ; việc hoàn tất báo cáo xảy ra trước mốc đó nên dùng quá khứ "
-            "hoàn thành: had + V3 (had finalized). A “has finalized” là hiện tại hoàn "
-            "thành; C “finalizes” là hiện tại đơn; D “will finalize” là tương lai, không "
-            "phù hợp với mạch thời gian trong câu."
+            "ÄÃ¡p Ã¡n B â€“ had finalized. â€œBy the time the meeting beganâ€ xÃ¡c Ä‘á»‹nh má»™t má»‘c "
+            "trong quÃ¡ khá»©; viá»‡c hoÃ n táº¥t bÃ¡o cÃ¡o xáº£y ra trÆ°á»›c má»‘c Ä‘Ã³ nÃªn dÃ¹ng quÃ¡ khá»© "
+            "hoÃ n thÃ nh: had + V3 (had finalized). A â€œhas finalizedâ€ lÃ  hiá»‡n táº¡i hoÃ n "
+            "thÃ nh; C â€œfinalizesâ€ lÃ  hiá»‡n táº¡i Ä‘Æ¡n; D â€œwill finalizeâ€ lÃ  tÆ°Æ¡ng lai, khÃ´ng "
+            "phÃ¹ há»£p vá»›i máº¡ch thá»i gian trong cÃ¢u."
         ),
         skill_codes=("GRAMMAR_TENSES",),
         difficulty=2,
@@ -164,11 +164,11 @@ QUESTIONS: tuple[QuestionSeed, ...] = (
         ),
         correct_option_key="B",
         explanation=(
-            "Đáp án dự kiến B – by. “By Friday” diễn tả hạn chót: báo cáo phải được nộp "
-            "chậm nhất vào thứ Sáu. A “at” không phù hợp trong cấu trúc này; D “since” "
-            "diễn tả mốc bắt đầu và thường đi với thì hoàn thành. Lưu ý: C “during "
-            "Friday” cũng có thể được hiểu là trong ngày thứ Sáu, nên câu gốc còn mơ hồ. "
-            "Hãy sửa câu hỏi trước khi duyệt để dùng trong bài chấm điểm chính thức."
+            "ÄÃ¡p Ã¡n dá»± kiáº¿n B â€“ by. â€œBy Fridayâ€ diá»…n táº£ háº¡n chÃ³t: bÃ¡o cÃ¡o pháº£i Ä‘Æ°á»£c ná»™p "
+            "cháº­m nháº¥t vÃ o thá»© SÃ¡u. A â€œatâ€ khÃ´ng phÃ¹ há»£p trong cáº¥u trÃºc nÃ y; D â€œsinceâ€ "
+            "diá»…n táº£ má»‘c báº¯t Ä‘áº§u vÃ  thÆ°á»ng Ä‘i vá»›i thÃ¬ hoÃ n thÃ nh. LÆ°u Ã½: C â€œduring "
+            "Fridayâ€ cÅ©ng cÃ³ thá»ƒ Ä‘Æ°á»£c hiá»ƒu lÃ  trong ngÃ y thá»© SÃ¡u, nÃªn cÃ¢u gá»‘c cÃ²n mÆ¡ há»“. "
+            "HÃ£y sá»­a cÃ¢u há»i trÆ°á»›c khi duyá»‡t Ä‘á»ƒ dÃ¹ng trong bÃ i cháº¥m Ä‘iá»ƒm chÃ­nh thá»©c."
         ),
         skill_codes=("GRAMMAR_PREPOSITIONS",),
         difficulty=1,
@@ -187,10 +187,10 @@ QUESTIONS: tuple[QuestionSeed, ...] = (
         ),
         correct_option_key="B",
         explanation=(
-            "Đáp án B – is. Chủ ngữ chính là “The list” (số ít); cụm “of approved "
-            "suppliers” chỉ bổ nghĩa cho “list”, không làm chủ ngữ thành số nhiều. Vì vậy "
-            "động từ phải là “is”. A “are” và D “were” không hòa hợp với chủ ngữ số ít "
-            "trong câu này; C “have” không tạo thành vị ngữ đúng với cấu trúc đã cho."
+            "ÄÃ¡p Ã¡n B â€“ is. Chá»§ ngá»¯ chÃ­nh lÃ  â€œThe listâ€ (sá»‘ Ã­t); cá»¥m â€œof approved "
+            "suppliersâ€ chá»‰ bá»• nghÄ©a cho â€œlistâ€, khÃ´ng lÃ m chá»§ ngá»¯ thÃ nh sá»‘ nhiá»u. VÃ¬ váº­y "
+            "Ä‘á»™ng tá»« pháº£i lÃ  â€œisâ€. A â€œareâ€ vÃ  D â€œwereâ€ khÃ´ng hÃ²a há»£p vá»›i chá»§ ngá»¯ sá»‘ Ã­t "
+            "trong cÃ¢u nÃ y; C â€œhaveâ€ khÃ´ng táº¡o thÃ nh vá»‹ ngá»¯ Ä‘Ãºng vá»›i cáº¥u trÃºc Ä‘Ã£ cho."
         ),
         skill_codes=("GRAMMAR_SUBJECT_VERB_AGREEMENT",),
         difficulty=2,
@@ -209,10 +209,10 @@ QUESTIONS: tuple[QuestionSeed, ...] = (
         ),
         correct_option_key="C",
         explanation=(
-            "Đáp án C – efficiently. Từ cần điền bổ nghĩa cho động từ “process”, nên cần "
-            "trạng từ: “process requests more efficiently” (xử lý yêu cầu hiệu quả hơn). "
-            "A “efficient” là tính từ; B “efficiency” là danh từ; D “efficiencies” là "
-            "danh từ số nhiều."
+            "ÄÃ¡p Ã¡n C â€“ efficiently. Tá»« cáº§n Ä‘iá»n bá»• nghÄ©a cho Ä‘á»™ng tá»« â€œprocessâ€, nÃªn cáº§n "
+            "tráº¡ng tá»«: â€œprocess requests more efficientlyâ€ (xá»­ lÃ½ yÃªu cáº§u hiá»‡u quáº£ hÆ¡n). "
+            "A â€œefficientâ€ lÃ  tÃ­nh tá»«; B â€œefficiencyâ€ lÃ  danh tá»«; D â€œefficienciesâ€ lÃ  "
+            "danh tá»« sá»‘ nhiá»u."
         ),
         skill_codes=("GRAMMAR_WORD_FORM",),
         difficulty=1,
@@ -231,11 +231,11 @@ QUESTIONS: tuple[QuestionSeed, ...] = (
         ),
         correct_option_key="B",
         explanation=(
-            "Đáp án B – since. “2021” là mốc thời gian bắt đầu cụ thể, nên dùng “since "
-            "2021”. Thì hiện tại hoàn thành “has worked” diễn tả công việc bắt đầu trong "
-            "quá khứ và tiếp tục đến hiện tại. “For” thường đi với một khoảng thời gian "
-            "(ví dụ: “for five years”); “during” chỉ khoảng thời gian diễn ra sự việc; "
-            "“by” thường nêu hạn chót."
+            "ÄÃ¡p Ã¡n B â€“ since. â€œ2021â€ lÃ  má»‘c thá»i gian báº¯t Ä‘áº§u cá»¥ thá»ƒ, nÃªn dÃ¹ng â€œsince "
+            "2021â€. ThÃ¬ hiá»‡n táº¡i hoÃ n thÃ nh â€œhas workedâ€ diá»…n táº£ cÃ´ng viá»‡c báº¯t Ä‘áº§u trong "
+            "quÃ¡ khá»© vÃ  tiáº¿p tá»¥c Ä‘áº¿n hiá»‡n táº¡i. â€œForâ€ thÆ°á»ng Ä‘i vá»›i má»™t khoáº£ng thá»i gian "
+            "(vÃ­ dá»¥: â€œfor five yearsâ€); â€œduringâ€ chá»‰ khoáº£ng thá»i gian diá»…n ra sá»± viá»‡c; "
+            "â€œbyâ€ thÆ°á»ng nÃªu háº¡n chÃ³t."
         ),
         skill_codes=("GRAMMAR_PREPOSITIONS",),
         difficulty=1,
