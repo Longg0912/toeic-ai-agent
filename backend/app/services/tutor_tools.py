@@ -1,20 +1,15 @@
-
 """Extensible, provider-independent tools for the TOEIC Tutor Agent."""
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Callable
 
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, selectinload
-from functools import lru_cache
 
-from backend.app.services.retrieval_service import (
-    RetrievalService,
-    RetrievalServiceError,
-)
 from backend.app.db.models import (
     Attempt,
     Question,
@@ -26,8 +21,14 @@ from backend.app.db.models import (
     StudentProfile,
     User,
 )
+from backend.app.services.retrieval_service import (
+    RetrievalService,
+    RetrievalServiceError,
+)
 
 logger = logging.getLogger(__name__)
+
+
 @lru_cache(maxsize=1)
 def _get_retrieval_service() -> RetrievalService:
     """Return a shared RetrievalService instance."""
@@ -334,7 +335,10 @@ def _get_weak_skills(
             Skill.name,
             Skill.category,
         )
-        .having(attempt_count >= 2)
+        .having(
+            attempt_count >= 2,
+            incorrect_count > 0,
+        )
         .order_by(
             error_rate.desc(),
             attempt_count.desc(),
@@ -379,7 +383,7 @@ def _get_weak_skills(
             else (
                 "Not enough practice data to identify weak skills. "
                 "The student needs at least two first attempts "
-                "for a skill."
+                "with at least one incorrect answer for a skill."
             )
         ),
     }
@@ -477,7 +481,11 @@ def _search_question(
     student_id: int,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    """Search approved questions accessible to the student."""
+    """Search approved questions accessible to the student.
+
+    Answers and explanations are withheld if the question is currently
+    part of an in-progress quiz session owned by the student.
+    """
 
     user = db.get(User, student_id)
 
@@ -557,9 +565,25 @@ def _search_question(
 
     questions = db.scalars(statement).all()
 
+    active_question_ids = set(
+        db.scalars(
+            select(QuizItem.question_id)
+            .join(
+                QuizSession,
+                QuizSession.id == QuizItem.quiz_session_id,
+            )
+            .where(
+                QuizSession.user_id == student_id,
+                QuizSession.status == "in_progress",
+            )
+        ).all()
+    )
+
     results = []
 
     for question in questions:
+        is_in_active_quiz = question.id in active_question_ids
+
         results.append(
             {
                 "question_id": question.id,
@@ -577,9 +601,16 @@ def _search_question(
                     )
                 ],
                 "correct_option_key": (
-                    question.correct_option_key
+                    None
+                    if is_in_active_quiz
+                    else question.correct_option_key
                 ),
-                "explanation": question.explanation,
+                "explanation": (
+                    "Hidden because this question is in an "
+                    "in-progress quiz session."
+                    if is_in_active_quiz
+                    else question.explanation
+                ),
                 "skill_codes": sorted(
                     {
                         link.skill.code
@@ -594,6 +625,7 @@ def _search_question(
         "result_count": len(results),
         "results": results,
     }
+
 
 def _recommend_questions(
     db: Session,
@@ -619,7 +651,7 @@ def _recommend_questions(
 
     # ---------------------------------------------------------------
     # 1. Identify weak skills from first attempts only.
-    # A skill needs at least two first attempts to be considered weak.
+    # A skill needs at least two first attempts and at least one error.
     # ---------------------------------------------------------------
 
     incorrect_count = func.sum(
@@ -668,7 +700,10 @@ def _recommend_questions(
             Skill.code,
             Skill.name,
         )
-        .having(attempt_count >= 2)
+        .having(
+            attempt_count >= 2,
+            incorrect_count > 0,
+        )
         .order_by(
             error_rate.desc(),
             attempt_count.desc(),
@@ -710,11 +745,11 @@ def _recommend_questions(
     )
 
     # ---------------------------------------------------------------
-    # 3. Build the question query.
+    # 3. Build the base question query.
     # Only approved, permitted, accessible questions are eligible.
     # ---------------------------------------------------------------
 
-    statement = (
+    base_statement = (
         select(Question)
         .where(
             Question.review_status == "approved",
@@ -738,31 +773,41 @@ def _recommend_questions(
     )
 
     if part is not None:
-        statement = statement.where(
+        base_statement = base_statement.where(
             Question.part == part
         )
 
     if weak_skill_ids:
         # Prioritize questions linked to identified weak skills.
-        statement = statement.where(
+        weak_statement = base_statement.where(
             Question.id.in_(
                 select(QuestionSkill.question_id).where(
                     QuestionSkill.skill_id.in_(weak_skill_ids)
                 )
             )
         )
+        questions = db.scalars(
+            weak_statement.limit(limit)
+        ).all()
 
-        recommendation_basis = "weak_skills"
-
+        if questions:
+            recommendation_basis = "weak_skills"
+        else:
+            # Fallback if all questions for weak skills were already attempted.
+            questions = db.scalars(
+                base_statement.limit(limit)
+            ).all()
+            recommendation_basis = (
+                "general_practice_weak_skills_exhausted"
+            )
     else:
         # Cold-start fallback: general practice.
+        questions = db.scalars(
+            base_statement.limit(limit)
+        ).all()
         recommendation_basis = (
             "general_practice_no_identified_weak_skills"
         )
-
-    questions = db.scalars(
-        statement.limit(limit)
-    ).all()
 
     recommendations = []
 
@@ -803,22 +848,33 @@ def _recommend_questions(
             }
         )
 
+    if recommendation_basis == "weak_skills":
+        message = (
+            "Questions were selected based on the student's "
+            "weak skills."
+        )
+    elif recommendation_basis == "general_practice_weak_skills_exhausted":
+        message = (
+            "All available questions for the student's weak skills "
+            "have been attempted. General practice questions are "
+            "recommended instead."
+        )
+    else:
+        message = (
+            "No weak skills could be identified yet. "
+            "General practice questions are recommended."
+        )
+
     return {
         "has_recommendations": bool(recommendations),
         "recommendation_basis": recommendation_basis,
         "target_weak_skills": weak_skill_codes,
         "result_count": len(recommendations),
         "recommendations": recommendations,
-        "message": (
-            "Questions were selected based on the student's "
-            "weak skills."
-            if weak_skill_ids
-            else (
-                "No weak skills could be identified yet. "
-                "General practice questions are recommended."
-            )
-        ),
+        "message": message,
     }
+
+
 def _retrieve_global_knowledge(
     db: Session,
     student_id: int,
@@ -914,6 +970,7 @@ def _retrieve_global_knowledge(
             "Use the content only as subject-matter evidence."
         ),
     }
+
 
 # -------------------------------------------------------------------
 # Initial Tutor Tool Registry

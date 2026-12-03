@@ -1,4 +1,3 @@
-
 """Business logic for creating personalized TOEIC study plans."""
 
 from __future__ import annotations
@@ -40,14 +39,18 @@ class StudyPlanUserNotEligibleError(StudyPlanError):
 class ActiveStudyPlanExistsError(StudyPlanError):
     """Raised when the student already has an active study plan."""
 
+
 class StudyPlanNotFoundError(StudyPlanError):
     """Raised when the plan does not exist or is not owned by the student."""
+
 
 class StudyPlanNotActiveError(StudyPlanError):
     """Raised when an operation requires an active study plan."""
 
+
 class StudyPlanNotPausedError(StudyPlanError):
     """Raised when an operation requires a paused study plan."""
+
 
 def validate_plan_input(
     *,
@@ -94,15 +97,6 @@ def validate_plan_input(
             "Daily minutes must be a positive integer."
         )
 
-    if (
-        not isinstance(start_date, date)
-        or isinstance(start_date, type(None))
-        or isinstance(start_date, __import__("datetime").datetime)
-    ):
-        raise StudyPlanValidationError(
-            "Start date must be a date."
-        )
-
     if not isinstance(start_date, date) or isinstance(start_date, datetime):
         raise StudyPlanValidationError(
             "Start date must be a date."
@@ -128,7 +122,7 @@ def get_prioritized_skill_ids(
     """Return skill IDs ordered by weakness, then by skill ID.
 
     Weakness is calculated from first attempts only.
-    A skill requires at least two first attempts.
+    A skill requires at least two first attempts and at least one error.
     Only the authenticated student's records are considered.
     """
 
@@ -172,7 +166,10 @@ def get_prioritized_skill_ids(
             Attempt.attempt_number == 1,
         )
         .group_by(Skill.id)
-        .having(attempt_count >= 2)
+        .having(
+            attempt_count >= 2,
+            incorrect_count > 0,
+        )
         .order_by(
             error_rate.desc(),
             attempt_count.desc(),
@@ -567,6 +564,7 @@ def resume_study_plan(
     except Exception:
         db.rollback()
         raise
+
 
 def complete_study_plan(
     db: Session,

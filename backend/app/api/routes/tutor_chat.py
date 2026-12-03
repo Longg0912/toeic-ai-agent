@@ -1,4 +1,3 @@
-
 """API endpoints for multi-turn TOEIC Tutor conversations."""
 
 from typing import Annotated
@@ -135,7 +134,7 @@ def send_chat_message(
 
         except SelectionTextMismatchError:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=(
                     "Selected text does not match "
                     "the requested learning content."

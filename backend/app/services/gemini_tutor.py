@@ -1,26 +1,29 @@
-
 """Gemini service for TOEIC Tutor Agent."""
 
 import json
 import logging
 import os
 from pathlib import Path
-from sqlalchemy.orm import Session
+
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from sqlalchemy.orm import Session
+
 from backend.app.services.tutor_tools import (
     TUTOR_TOOL_REGISTRY,
     ToolError,
     ToolInputError,
 )
-from sqlalchemy.orm import Session
 
 
 logger = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 5
 MAX_TOOL_CALLS = 8
 MAX_TOOL_RESULT_CHARS = 12000
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+
+
 def build_gemini_tool() -> types.Tool:
     """
     Convert provider-independent Tutor Tool definitions
@@ -50,6 +53,8 @@ def build_gemini_tool() -> types.Tool:
     return types.Tool(
         function_declarations=declarations,
     )
+
+
 # Find the project root and load its .env file.
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 load_dotenv(PROJECT_ROOT / ".env")
@@ -106,7 +111,7 @@ def explain_toeic_question(
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     model = os.getenv(
         "GEMINI_MODEL",
-        "gemini-3.5-flash-lite",
+        DEFAULT_GEMINI_MODEL,
     ).strip()
 
     if not api_key:
@@ -176,6 +181,7 @@ def explain_toeic_question(
             "Gemini could not generate an explanation."
         ) from exc
 
+
 CHAT_SYSTEM_INSTRUCTION = """
 Bạn là AI Tutor, một gia sư TOEIC cá nhân hóa.
 
@@ -209,6 +215,17 @@ Quy tắc:
     đáp án chuẩn và lời giải được cung cấp từ database.
 12. Ưu tiên trả lời đúng trọng tâm phần văn bản được chọn.
     Nếu cần thêm ngữ cảnh, hãy giải thích rõ giới hạn.
+
+Hướng dẫn sử dụng công cụ (Tools):
+- Khi học viên hỏi về tiến độ học tập, điểm mục tiêu hoặc điểm yếu của bản thân:
+  hãy chủ động gọi `get_student_profile`, `get_learning_progress` hoặc `get_weak_skills`.
+- Khi học viên muốn gợi ý bài tập luyện thêm:
+  hãy gọi `recommend_questions` để lấy câu hỏi thật từ ngân hàng đề thay vì tự bịa.
+- Khi cần trích dẫn quy tắc ngữ pháp hoặc kiến thức TOEIC chuẩn:
+  hãy gọi `retrieve_global_knowledge` trước khi trả lời và chỉ trích dẫn nguồn có thật.
+- Khi học viên hỏi về một câu hỏi cụ thể theo ID hoặc nội dung:
+  hãy gọi `search_question`. Nếu câu hỏi đang nằm trong bài làm in_progress, tuyệt đối không đoán hay tiết lộ đáp án.
+
 Phong cách:
 - Thân thiện, kiên nhẫn.
 - Phù hợp với người học tiếng Anh từ cơ bản.
@@ -239,6 +256,8 @@ def _extract_function_calls(response):
     ]
 
     return content, function_calls
+
+
 def _execute_gemini_tool_call(
     function_call,
     db: Session,
@@ -327,6 +346,8 @@ def _execute_gemini_tool_call(
             "result": result,
         },
     )
+
+
 def chat_with_tutor(
     messages: list[dict[str, str]],
     *,
@@ -345,7 +366,7 @@ def chat_with_tutor(
 
     model = os.getenv(
         "GEMINI_MODEL",
-        "gemini-3.5-flash-lite",
+        DEFAULT_GEMINI_MODEL,
     ).strip()
 
     if not api_key:

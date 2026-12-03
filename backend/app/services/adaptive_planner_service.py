@@ -1,4 +1,3 @@
-
 """Adaptive study plan scheduling based on student performance."""
 
 from __future__ import annotations
@@ -51,7 +50,8 @@ def get_weak_skill_ids(
 ) -> list[int]:
     """Return weak skill IDs ordered by first-attempt error rate.
 
-    A skill must have at least two first attempts to qualify.
+    A skill must have at least two first attempts and at least one
+    incorrect first attempt to qualify.
     Only records belonging to the requested student are considered.
     """
 
@@ -96,6 +96,7 @@ def get_weak_skill_ids(
         )
         .having(
             attempt_count >= 2,
+            incorrect_count > 0,
         )
         .order_by(
             error_rate.desc(),
