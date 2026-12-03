@@ -599,24 +599,112 @@ def _render_review_items(
             st.markdown(
                 f"**Câu {item['position']} (Part {part_number})**"
             )
-            st.write(item["content"])
 
             selected_key = item.get("selected_option_key")
             correct_key = item.get("correct_option_key")
             is_correct = item.get("is_correct")
+            quiz_item_id = item.get("quiz_item_id")
 
-            for option in item.get("options", []):
-                key = option["option_key"]
-                content = option["content"]
+            can_select_text = (
+                submitted
+                and bool(api_base_url)
+                and bool(token)
+                and session_id is not None
+                and not isinstance(quiz_item_id, bool)
+                and isinstance(quiz_item_id, int)
+                and quiz_item_id > 0
+            )
 
-                if submitted and key == correct_key:
-                    prefix = "✅ Đáp án đúng"
-                elif submitted and key == selected_key:
-                    prefix = "❌ Bạn đã chọn"
+            if can_select_text:
+                options_for_selection = []
+                for option in item.get("options", []):
+                    key = option["option_key"]
+                    content = option["content"]
+                    if key == correct_key:
+                        display_content = f"{content}  ✅ (Đáp án đúng)"
+                    elif key == selected_key:
+                        display_content = f"{content}  ❌ (Bạn đã chọn)"
+                    else:
+                        display_content = content
+                    options_for_selection.append(
+                        {
+                            "option_key": key,
+                            "content": display_content,
+                        }
+                    )
+
+                try:
+                    selection_event = render_text_selection_component(
+                        item["content"],
+                        options_for_selection,
+                        key=(
+                            f"toeic_review_selection_{view_context}_"
+                            f"{session_id}_{quiz_item_id}"
+                        ),
+                        height=240,
+                    )
+                except (TypeError, ValueError) as exc:
+                    st.error(
+                        f"Không thể hiển thị vùng chọn văn bản: {exc}"
+                    )
+                    selection_event = None
+
+                event_key = f"{view_context}:{session_id}:{quiz_item_id}"
+                processed_events = st.session_state.get(
+                    SELECTION_EVENTS_KEY,
+                    {},
+                )
+                if not isinstance(processed_events, dict):
+                    processed_events = {}
+
+                if (
+                    selection_event is not None
+                    and processed_events.get(event_key)
+                    != selection_event["event_id"]
+                ):
+                    processed_events[event_key] = selection_event["event_id"]
+                    st.session_state[SELECTION_EVENTS_KEY] = processed_events
+
+                    _render_selection_tutor(
+                        api_base_url,
+                        token,
+                        session_id=session_id,
+                        item_id=quiz_item_id,
+                        part_number=part_number,
+                        selection=selection_event,
+                        view_context=view_context,
+                    )
                 else:
-                    prefix = "•"
+                    chats = st.session_state.get(SELECTION_CHATS_KEY, {})
+                    thread = (
+                        chats.get(event_key)
+                        if isinstance(chats, dict)
+                        else None
+                    )
+                    if isinstance(thread, dict):
+                        _render_selection_tutor(
+                            api_base_url,
+                            token,
+                            session_id=session_id,
+                            item_id=quiz_item_id,
+                            part_number=part_number,
+                            selection=thread["selection_context"],
+                            view_context=view_context,
+                        )
+            else:
+                st.write(item["content"])
+                for option in item.get("options", []):
+                    key = option["option_key"]
+                    content = option["content"]
 
-                st.write(f"{prefix} — {key}. {content}")
+                    if submitted and key == correct_key:
+                        prefix = "✅ Đáp án đúng"
+                    elif submitted and key == selected_key:
+                        prefix = "❌ Bạn đã chọn"
+                    else:
+                        prefix = "•"
+
+                    st.write(f"{prefix} — {key}. {content}")
 
             if submitted and selected_key is not None:
                 if is_correct:
@@ -641,83 +729,6 @@ def _render_review_items(
 
             if not api_base_url or not token or session_id is None:
                 continue
-
-            # Post-submission text-selection AI Tutor
-            quiz_item_id = item.get("quiz_item_id")
-            if (
-                not isinstance(quiz_item_id, bool)
-                and isinstance(quiz_item_id, int)
-                and quiz_item_id > 0
-            ):
-                with st.expander(
-                    "🔍 Bôi đen câu hỏi / đáp án để hỏi Gia sư AI",
-                    expanded=False,
-                ):
-                    options_for_selection = [
-                        {
-                            "option_key": option["option_key"],
-                            "content": option["content"],
-                        }
-                        for option in item.get("options", [])
-                    ]
-                    try:
-                        selection_event = render_text_selection_component(
-                            item["content"],
-                            options_for_selection,
-                            key=(
-                                f"toeic_review_selection_{view_context}_"
-                                f"{session_id}_{quiz_item_id}"
-                            ),
-                            height=220,
-                        )
-                    except (TypeError, ValueError) as exc:
-                        st.error(
-                            f"Không thể hiển thị vùng chọn văn bản: {exc}"
-                        )
-                        selection_event = None
-
-                    event_key = f"{view_context}:{session_id}:{quiz_item_id}"
-                    processed_events = st.session_state.get(
-                        SELECTION_EVENTS_KEY,
-                        {},
-                    )
-                    if not isinstance(processed_events, dict):
-                        processed_events = {}
-
-                    if (
-                        selection_event is not None
-                        and processed_events.get(event_key)
-                        != selection_event["event_id"]
-                    ):
-                        processed_events[event_key] = selection_event["event_id"]
-                        st.session_state[SELECTION_EVENTS_KEY] = processed_events
-
-                        _render_selection_tutor(
-                            api_base_url,
-                            token,
-                            session_id=session_id,
-                            item_id=quiz_item_id,
-                            part_number=part_number,
-                            selection=selection_event,
-                            view_context=view_context,
-                        )
-                    else:
-                        chats = st.session_state.get(SELECTION_CHATS_KEY, {})
-                        thread = (
-                            chats.get(event_key)
-                            if isinstance(chats, dict)
-                            else None
-                        )
-                        if isinstance(thread, dict):
-                            _render_selection_tutor(
-                                api_base_url,
-                                token,
-                                session_id=session_id,
-                                item_id=quiz_item_id,
-                                part_number=part_number,
-                                selection=thread["selection_context"],
-                                view_context=view_context,
-                            )
 
             question_id = item.get("question_id")
 
