@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import random
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from backend.app.db.models import (
+    Attempt,
     Question,
     QuestionOption,
     QuestionSkill,
@@ -22,6 +25,9 @@ from backend.app.schemas.quiz_sessions import (
     QuizSessionCreateResponse,
     QuizSessionItemPublic,
     ReadingPassagePublic,
+)
+from backend.app.services.question_generator_service import (
+    generate_missing_part5_questions,
 )
 
 
@@ -66,17 +72,60 @@ def _serialize_passage(
     }
 
 
+def _get_user_last_attempted_map(
+    db: Session,
+    *,
+    user_id: int,
+) -> dict[int, datetime]:
+    """Return {question_id: most_recent_submitted_at} for a user."""
+    rows = db.execute(
+        select(
+            QuizItem.question_id,
+            func.max(Attempt.submitted_at),
+        )
+        .join(Attempt, Attempt.quiz_item_id == QuizItem.id)
+        .where(Attempt.user_id == user_id)
+        .group_by(QuizItem.question_id)
+    ).all()
+
+    return {
+        question_id: last_seen
+        for question_id, last_seen in rows
+        if last_seen is not None
+    }
+
+
+def _prioritize_unseen_questions(
+    questions: list[Question],
+    last_attempted_map: dict[int, datetime],
+) -> list[Question]:
+    """Shuffle and place unseen questions before previously attempted ones."""
+    unseen = [q for q in questions if q.id not in last_attempted_map]
+    seen = [q for q in questions if q.id in last_attempted_map]
+
+    random.shuffle(unseen)
+    # Among already-seen questions, prefer those seen longest ago (with slight shuffle for ties).
+    random.shuffle(seen)
+    seen.sort(key=lambda q: last_attempted_map[q.id])
+
+    return unseen + seen
+
+
 def _select_questions_for_part(
     db: Session,
     *,
+    user_id: int,
     part: int,
     question_count: int,
     skill_code: str | None = None,
+    allow_ai_generation: bool = True,
 ) -> list[Question]:
     """Select eligible questions for a given Reading part.
 
-    For Part 6 and Part 7, questions sharing a passage are kept grouped
-    together and ordered by question_order.
+    Prioritizes questions the user has not attempted yet.
+    For Part 5, optionally calls Gemini to generate missing questions when
+    running in production/dev (skipped automatically during pytest unless
+    explicitly enabled).
     """
     questions_with_four_options = (
         select(QuestionOption.question_id)
@@ -107,12 +156,32 @@ def _select_questions_for_part(
         db.scalar(select(func.count(Question.id)).where(*filters)) or 0
     )
 
+    # Auto-generate missing Part 5 questions with Gemini when running outside pytest.
+    if (
+        total_available < question_count
+        and part == 5
+        and allow_ai_generation
+        and not os.getenv("PYTEST_CURRENT_TEST")
+    ):
+        missing = question_count - total_available
+        generated = generate_missing_part5_questions(
+            db,
+            needed_count=missing,
+            skill_code=skill_code,
+        )
+        if generated:
+            total_available = (
+                db.scalar(select(func.count(Question.id)).where(*filters)) or 0
+            )
+
     if total_available < question_count:
         raise InsufficientQuizQuestionsError(
             requested=question_count,
             available=total_available,
             message=f"Not enough eligible TOEIC Part {part} questions.",
         )
+
+    last_attempted_map = _get_user_last_attempted_map(db, user_id=user_id)
 
     if part == 5:
         statement = (
@@ -124,17 +193,20 @@ def _select_questions_for_part(
                     QuestionSkill.skill
                 ),
             )
-            .order_by(func.random())
-            .limit(question_count)
         )
-        questions = list(db.scalars(statement).all())
-        if len(questions) < question_count:
+        all_eligible = list(db.scalars(statement).all())
+        prioritized = _prioritize_unseen_questions(
+            all_eligible,
+            last_attempted_map,
+        )
+        selected = prioritized[:question_count]
+        if len(selected) < question_count:
             raise InsufficientQuizQuestionsError(
                 requested=question_count,
-                available=len(questions),
+                available=len(selected),
                 message=f"Not enough eligible TOEIC Part {part} questions.",
             )
-        return questions
+        return selected
 
     # Part 6 & Part 7: load eligible questions with passages and group by passage_id.
     statement = (
@@ -163,10 +235,21 @@ def _select_questions_for_part(
             for orphan in qs:
                 passage_buckets.append([orphan])
 
-    random.shuffle(passage_buckets)
+    # Prioritize passage buckets containing unseen questions.
+    unseen_buckets = [
+        b for b in passage_buckets
+        if any(q.id not in last_attempted_map for q in b)
+    ]
+    seen_buckets = [
+        b for b in passage_buckets
+        if all(q.id in last_attempted_map for q in b)
+    ]
+    random.shuffle(unseen_buckets)
+    random.shuffle(seen_buckets)
+    ordered_buckets = unseen_buckets + seen_buckets
 
     selected: list[Question] = []
-    for bucket in passage_buckets:
+    for bucket in ordered_buckets:
         remaining = question_count - len(selected)
         if remaining <= 0:
             break
@@ -323,6 +406,7 @@ def create_quiz_session_for_user(
     """Create a TOEIC Reading practice session (Part 5, 6, or 7)."""
     questions = _select_questions_for_part(
         db,
+        user_id=user_id,
         part=part,
         question_count=question_count,
         skill_code=skill_code,
@@ -347,6 +431,7 @@ def create_full_reading_test_for_user(
     for part, count in FULL_READING_TEST_DISTRIBUTION.items():
         part_questions = _select_questions_for_part(
             db,
+            user_id=user_id,
             part=part,
             question_count=count,
         )
