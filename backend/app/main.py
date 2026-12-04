@@ -1,4 +1,3 @@
-
 """Main FastAPI application for the TOEIC Tutor Agent."""
 
 from fastapi import FastAPI, Request, status
@@ -7,6 +6,12 @@ from fastapi.responses import JSONResponse
 
 from backend.app.api.routes.auth import (
     router as auth_router,
+)
+from backend.app.api.routes.dashboard import (
+    router as dashboard_router,
+)
+from backend.app.api.routes.mistakes import (
+    router as mistakes_router,
 )
 from backend.app.api.routes.questions import (
     router as questions_router,
@@ -23,9 +28,6 @@ from backend.app.api.routes.tutor import (
 from backend.app.api.routes.tutor_chat import (
     router as tutor_chat_router,
 )
-from backend.app.api.routes.dashboard import (
-    router as dashboard_router,
-)
 
 app = FastAPI(
     title="TOEIC Tutor Agent API",
@@ -41,10 +43,12 @@ app = FastAPI(
 app.include_router(auth_router)
 app.include_router(questions_router)
 app.include_router(quiz_sessions_router)
+app.include_router(mistakes_router)
 app.include_router(tutor_router)
 app.include_router(tutor_chat_router)
 app.include_router(study_plans_router)
 app.include_router(dashboard_router)
+
 
 @app.exception_handler(RequestValidationError)
 async def safe_request_validation_error(

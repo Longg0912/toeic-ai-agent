@@ -10,6 +10,7 @@ from frontend.auth_ui import (
     render_sidebar_user_card,
 )
 from frontend.dashboard_ui import render_dashboard_interface
+from frontend.mistake_ui import render_mistake_interface
 from frontend.quiz_ui import render_quiz_interface
 from frontend.study_plan_ui import render_study_plan_interface
 from frontend.tutor_ui import render_tutor_interface
@@ -26,6 +27,7 @@ NAV_ITEMS = [
     ("dashboard", "Tổng quan"),
     ("planner", "Lộ trình học"),
     ("quiz", "Luyện thi TOEIC"),
+    ("mistakes", "Sổ tay lỗi sai"),
     ("tutor", "Gia sư AI"),
 ]
 
@@ -183,6 +185,8 @@ def main() -> None:
         render_study_plan_interface(API_BASE_URL)
     elif current_page == "quiz":
         render_quiz_interface(API_BASE_URL)
+    elif current_page == "mistakes":
+        render_mistake_interface(API_BASE_URL)
     elif current_page == "tutor":
         render_tutor_interface(API_BASE_URL)
 
