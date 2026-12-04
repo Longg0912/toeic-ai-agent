@@ -1,10 +1,11 @@
-
 """HTTP client for the TOEIC Tutor authentication APIs.
 
 Supported operations:
 - POST /auth/register
 - POST /auth/login
 - GET  /auth/me
+- POST /auth/forgot-password
+- POST /auth/reset-password
 
 This module contains no Streamlit UI and does not
 store passwords, JWT signing keys, or login sessions.
@@ -84,8 +85,6 @@ def _parse_public_user(data: dict[str, Any]) -> PublicUser:
             "Phản hồi thông tin tài khoản từ Backend không hợp lệ."
         )
 
-    # Explicitly select public fields.
-    # Extra fields received from Backend are not propagated.
     return PublicUser(
         id=user_id,
         email=email,
@@ -146,7 +145,6 @@ class AuthAPIClient:
         try:
             parsed = urlsplit(configured_url)
             host = parsed.hostname
-            # Accessing port also validates malformed port syntax.
             parsed.port
         except ValueError:
             raise ValueError(
@@ -187,8 +185,6 @@ class AuthAPIClient:
 
         self.base_url = configured_url
         self.timeout = timeout
-
-        # Optional dependency injection for httpx.MockTransport.
         self._transport = transport
 
     @staticmethod
@@ -198,11 +194,12 @@ class AuthAPIClient:
     ) -> str:
         """Map backend status codes to safe UI messages."""
 
+        if status_code == 400 and endpoint == "/auth/reset-password":
+            return "Mã xác nhận không hợp lệ hoặc đã hết hạn."
+
         if status_code == 401:
             if endpoint == "/auth/login":
-                return (
-                    "Email hoặc mật khẩu không đúng."
-                )
+                return "Email hoặc mật khẩu không đúng."
 
             return (
                 "Phiên đăng nhập không hợp lệ "
@@ -247,11 +244,7 @@ class AuthAPIClient:
         payload: dict[str, str] | None = None,
         access_token: str | None = None,
     ) -> dict[str, Any]:
-        """Send one HTTP request and parse a JSON object.
-
-        Raises AuthAPIError instead of exposing raw
-        HTTP responses, exceptions, or credentials.
-        """
+        """Send one HTTP request and parse a JSON object."""
 
         headers = {
             "Accept": "application/json",
@@ -267,9 +260,7 @@ class AuthAPIClient:
                     status_code=401,
                 )
 
-            headers["Authorization"] = (
-                f"Bearer {access_token}"
-            )
+            headers["Authorization"] = f"Bearer {access_token}"
 
         try:
             with httpx.Client(
@@ -383,3 +374,36 @@ class AuthAPIClient:
         )
 
         return _parse_public_user(data)
+
+    def request_password_reset(
+        self,
+        email: str,
+    ) -> dict[str, Any]:
+        """Request a 6-digit password reset code."""
+
+        return self._request_json(
+            "POST",
+            "/auth/forgot-password",
+            expected_status=200,
+            payload={"email": email},
+        )
+
+    def confirm_password_reset(
+        self,
+        *,
+        email: str,
+        reset_code: str,
+        new_password: str,
+    ) -> dict[str, Any]:
+        """Confirm the reset code and set a new password."""
+
+        return self._request_json(
+            "POST",
+            "/auth/reset-password",
+            expected_status=200,
+            payload={
+                "email": email,
+                "reset_code": reset_code,
+                "new_password": new_password,
+            },
+        )

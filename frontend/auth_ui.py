@@ -377,37 +377,116 @@ def _render_registration_form(
 # =====================================================
 
 
-def _render_forgot_password_form() -> None:
-    """Display a forgot-password request form."""
+def _render_forgot_password_form(
+    client: AuthAPIClient,
+) -> None:
+    """Display a 2-step forgot-password and reset-password flow."""
 
     st.caption(
-        "Nhập email tài khoản của bạn để nhận hướng dẫn đặt lại mật khẩu."
+        "Bước 1: Nhập email tài khoản để nhận mã xác nhận 6 chữ số."
     )
 
-    with st.form("toeic_forgot_password_form", clear_on_submit=True):
+    with st.form("toeic_forgot_password_form", clear_on_submit=False):
         reset_email = st.text_input(
             "Email tài khoản",
             placeholder="student@example.com",
             key="toeic_forgot_email",
         )
-        submitted = st.form_submit_button(
-            "Gửi yêu cầu đặt lại mật khẩu",
+        request_submitted = st.form_submit_button(
+            "Lấy mã xác nhận",
             key="toeic_forgot_submit",
             type="primary",
             use_container_width=True,
         )
 
-    if not submitted:
+    if request_submitted:
+        cleaned_email = reset_email.strip()
+        if not cleaned_email or "@" not in cleaned_email:
+            st.error("Vui lòng nhập địa chỉ email hợp lệ.")
+        else:
+            try:
+                resp = client.request_password_reset(cleaned_email)
+            except AuthAPIError as error:
+                st.error(str(error))
+            else:
+                st.session_state["toeic_reset_email"] = cleaned_email
+                code = resp.get("reset_code")
+                if code:
+                    st.info(
+                        f"Mã xác nhận của bạn là: **{code}** (hiệu lực 15 phút)."
+                    )
+                else:
+                    st.info(resp.get("message", "Yêu cầu đã được ghi nhận."))
+
+    st.divider()
+    st.caption("Bước 2: Nhập mã xác nhận và mật khẩu mới.")
+
+    with st.form("toeic_reset_password_form", clear_on_submit=True):
+        confirm_email = st.text_input(
+            "Email tài khoản",
+            value=st.session_state.get("toeic_reset_email", ""),
+            placeholder="student@example.com",
+            key="toeic_reset_confirm_email",
+        )
+        reset_code = st.text_input(
+            "Mã xác nhận (6 chữ số)",
+            placeholder="123456",
+            max_chars=6,
+            key="toeic_reset_code",
+        )
+        new_password = st.text_input(
+            "Mật khẩu mới",
+            type="password",
+            placeholder="Tối thiểu 12 ký tự",
+            key="toeic_reset_new_password",
+        )
+        new_password_confirm = st.text_input(
+            "Xác nhận mật khẩu mới",
+            type="password",
+            placeholder="Nhập lại mật khẩu mới",
+            key="toeic_reset_new_password_confirm",
+        )
+        reset_submitted = st.form_submit_button(
+            "Đặt lại mật khẩu",
+            key="toeic_reset_submit",
+            type="primary",
+            use_container_width=True,
+        )
+
+    if not reset_submitted:
         return
 
-    reset_email = reset_email.strip()
-    if not reset_email or "@" not in reset_email:
-        st.error("Vui lòng nhập địa chỉ email hợp lệ.")
+    confirm_email = confirm_email.strip()
+    reset_code = reset_code.strip()
+
+    if not confirm_email or not reset_code or not new_password or not new_password_confirm:
+        st.error("Vui lòng nhập đầy đủ tất cả các trường.")
         return
 
+    if new_password != new_password_confirm:
+        st.error("Mật khẩu xác nhận không khớp.")
+        return
+
+    if not 12 <= len(new_password) <= 128:
+        st.error("Mật khẩu mới phải có từ 12 đến 128 ký tự.")
+        return
+
+    try:
+        resp = client.confirm_password_reset(
+            email=confirm_email,
+            reset_code=reset_code,
+            new_password=new_password,
+        )
+    except AuthAPIError as error:
+        st.error(str(error))
+        return
+
+    st.session_state.pop("toeic_reset_email", None)
     st.success(
-        f"Yêu cầu đặt lại mật khẩu cho **{reset_email}** đã được gửi. "
-        "Vui lòng kiểm tra hộp thư đến (hoặc thư rác) để tiếp tục."
+        resp.get(
+            "message",
+            "Đặt lại mật khẩu thành công. Bạn có thể đăng nhập bằng mật khẩu mới.",
+        )
     )
 
 
@@ -619,7 +698,7 @@ def render_authentication(
                 with register_tab:
                     _render_registration_form(client)
                 with forgot_tab:
-                    _render_forgot_password_form()
+                    _render_forgot_password_form(client)
         return None
 
     login_tab, register_tab = st.tabs(
