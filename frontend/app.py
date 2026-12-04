@@ -9,6 +9,7 @@ from frontend.auth_ui import (
     render_authentication,
     render_sidebar_user_card,
 )
+from frontend.admin_ui import render_admin_interface
 from frontend.dashboard_ui import render_dashboard_interface
 from frontend.mistake_ui import render_mistake_interface
 from frontend.quiz_ui import render_quiz_interface
@@ -161,8 +162,16 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
+        nav_items = list(NAV_ITEMS)
+        if user.role == "admin":
+            nav_items.append(("admin", "Quản trị"))
+
         active_nav = st.session_state["toeic_active_nav"]
-        for nav_key, nav_label in NAV_ITEMS:
+        if active_nav == "admin" and user.role != "admin":
+            active_nav = "dashboard"
+            st.session_state["toeic_active_nav"] = "dashboard"
+
+        for nav_key, nav_label in nav_items:
             is_active = active_nav == nav_key
             if st.button(
                 nav_label,
@@ -189,6 +198,8 @@ def main() -> None:
         render_mistake_interface(API_BASE_URL)
     elif current_page == "tutor":
         render_tutor_interface(API_BASE_URL)
+    elif current_page == "admin" and user.role == "admin":
+        render_admin_interface(API_BASE_URL)
 
 
 if __name__ == "__main__":

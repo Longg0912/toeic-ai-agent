@@ -4,6 +4,9 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from backend.app.api.routes.admin import (
+    router as admin_router,
+)
 from backend.app.api.routes.auth import (
     router as auth_router,
 )
@@ -48,6 +51,7 @@ app.include_router(tutor_router)
 app.include_router(tutor_chat_router)
 app.include_router(study_plans_router)
 app.include_router(dashboard_router)
+app.include_router(admin_router)
 
 
 @app.exception_handler(RequestValidationError)
