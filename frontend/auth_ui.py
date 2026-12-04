@@ -410,13 +410,12 @@ def _render_forgot_password_form(
                 st.error(str(error))
             else:
                 st.session_state["toeic_reset_email"] = cleaned_email
-                code = resp.get("reset_code")
-                if code:
-                    st.info(
-                        f"Mã xác nhận của bạn là: **{code}** (hiệu lực 15 phút)."
+                st.success(
+                    resp.get(
+                        "message",
+                        "Mã xác nhận đã được gửi về email của bạn. Vui lòng kiểm tra hộp thư đến hoặc thư rác.",
                     )
-                else:
-                    st.info(resp.get("message", "Yêu cầu đã được ghi nhận."))
+                )
 
     st.divider()
     st.caption("Bước 2: Nhập mã xác nhận và mật khẩu mới.")

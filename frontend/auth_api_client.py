@@ -224,6 +224,18 @@ class AuthAPIClient:
                 "Vui lòng thử lại sau."
             )
 
+        if status_code == 503 and endpoint == "/auth/forgot-password":
+            return (
+                "Hệ thống chưa cấu hình máy chủ gửi email (SMTP). "
+                "Vui lòng bổ sung SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD vào tệp .env."
+            )
+
+        if status_code == 502 and endpoint == "/auth/forgot-password":
+            return (
+                "Không thể gửi email xác nhận. "
+                "Vui lòng kiểm tra lại cấu hình SMTP hoặc thử lại sau."
+            )
+
         if 500 <= status_code <= 599:
             return (
                 "Backend đang gặp lỗi. "

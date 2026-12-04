@@ -35,6 +35,11 @@ from backend.app.services.authentication import (
     InvalidCredentialsError,
     login_user,
 )
+from backend.app.services.email_service import (
+    EmailConfigurationError,
+    EmailDeliveryError,
+    send_password_reset_email,
+)
 from backend.app.services.password_reset import (
     InvalidResetCodeError,
     create_password_reset_code,
@@ -58,7 +63,6 @@ class ForgotPasswordRequest(BaseModel):
 
 class ForgotPasswordResponse(BaseModel):
     message: str
-    reset_code: str | None = None
 
 
 class ResetPasswordRequest(BaseModel):
@@ -156,22 +160,41 @@ def read_current_user(
     "/forgot-password",
     response_model=ForgotPasswordResponse,
     status_code=status.HTTP_200_OK,
-    summary="Request a password reset code",
+    summary="Send a 6-digit password reset code to the user's email",
 )
 def forgot_password_endpoint(
     payload: ForgotPasswordRequest,
     db: Annotated[Session, Depends(get_db)],
 ) -> ForgotPasswordResponse:
-    """Generate a short-lived 6-digit password reset code."""
+    """Generate a 6-digit reset code and deliver it via SMTP email."""
 
     code = create_password_reset_code(
         session=db,
         email=str(payload.email),
     )
 
+    if code is not None:
+        try:
+            send_password_reset_email(
+                to_email=str(payload.email),
+                reset_code=code,
+            )
+        except EmailConfigurationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from None
+        except EmailDeliveryError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=str(exc),
+            ) from None
+
     return ForgotPasswordResponse(
-        message="Nếu email đã được đăng ký, mã xác nhận đặt lại mật khẩu đã được tạo.",
-        reset_code=code,
+        message=(
+            "Nếu email đã được đăng ký, mã xác nhận 6 chữ số đã được gửi "
+            "đến hộp thư của bạn (hiệu lực 15 phút)."
+        )
     )
 
 

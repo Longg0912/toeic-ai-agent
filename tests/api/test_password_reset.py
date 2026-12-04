@@ -1,4 +1,6 @@
-"""Tests for POST /auth/forgot-password and POST /auth/reset-password."""
+"""Tests for POST /auth/forgot-password and POST /auth/reset-password with email delivery."""
+
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
@@ -40,8 +42,13 @@ def _make_client():
     return TestClient(app)
 
 
-def test_forgot_and_reset_password_full_flow():
+def test_forgot_and_reset_password_sends_code_via_email():
     client = _make_client()
+    sent_emails: list[dict[str, str]] = []
+
+    def fake_send_email(*, to_email: str, reset_code: str) -> None:
+        sent_emails.append({"to_email": to_email, "reset_code": reset_code})
+
     try:
         email = "reset_student@example.com"
         old_password = "OldPassword@2026"
@@ -53,12 +60,22 @@ def test_forgot_and_reset_password_full_flow():
         )
         assert reg.status_code == 201
 
-        forgot = client.post(
-            "/auth/forgot-password",
-            json={"email": email},
-        )
+        with patch(
+            "backend.app.api.routes.auth.send_password_reset_email",
+            side_effect=fake_send_email,
+        ):
+            forgot = client.post(
+                "/auth/forgot-password",
+                json={"email": email},
+            )
+
         assert forgot.status_code == 200
-        code = forgot.json()["reset_code"]
+        # Security: reset_code must NEVER be exposed in the HTTP response.
+        assert "reset_code" not in forgot.json()
+        assert len(sent_emails) == 1
+        assert sent_emails[0]["to_email"] == email
+
+        code = sent_emails[0]["reset_code"]
         assert isinstance(code, str) and len(code) == 6
 
         # Wrong code fails
