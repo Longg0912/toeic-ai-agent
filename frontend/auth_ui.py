@@ -6,7 +6,7 @@ Features:
 - JWT access-token session management.
 - Encrypted cookie persistence.
 - Restore login after browser refresh.
-- Current-user profile.
+- Current-user profile or compact workspace top bar.
 - Logout.
 
 Passwords are not copied to custom session-state fields.
@@ -235,8 +235,6 @@ def _render_login_form(
 ) -> None:
     """Display and handle the student login form."""
 
-    st.markdown("#### Đăng nhập")
-
     with st.form(
         "toeic_login_form",
         clear_on_submit=True,
@@ -250,12 +248,14 @@ def _render_login_form(
         password = st.text_input(
             "Mật khẩu đăng nhập",
             type="password",
+            placeholder="Nhập mật khẩu của bạn",
             key="toeic_login_password",
         )
 
         submitted = st.form_submit_button(
             "Đăng nhập",
             key="toeic_login_submit",
+            type="primary",
             use_container_width=True,
         )
 
@@ -306,8 +306,6 @@ def _render_registration_form(
 ) -> None:
     """Display and handle student registration."""
 
-    st.markdown("#### Đăng ký tài khoản")
-
     with st.form(
         "toeic_registration_form",
         clear_on_submit=True,
@@ -321,6 +319,7 @@ def _render_registration_form(
         password = st.text_input(
             "Mật khẩu mới",
             type="password",
+            placeholder="Tối thiểu 12 ký tự",
             help="Mật khẩu cần có từ 12 đến 128 ký tự.",
             key="toeic_register_password",
         )
@@ -328,12 +327,14 @@ def _render_registration_form(
         confirmation = st.text_input(
             "Xác nhận mật khẩu",
             type="password",
+            placeholder="Nhập lại mật khẩu",
             key="toeic_register_confirmation",
         )
 
         submitted = st.form_submit_button(
             "Tạo tài khoản",
             key="toeic_register_submit",
+            type="primary",
             use_container_width=True,
         )
 
@@ -371,7 +372,7 @@ def _render_registration_form(
 
 
 # =====================================================
-# 6. Current user profile
+# 6. Current user profile / compact top bar
 # =====================================================
 
 
@@ -410,6 +411,47 @@ def _render_profile(
         st.rerun()
 
 
+def _render_compact_header(
+    user: PublicUser,
+    cookies: EncryptedCookieManager,
+) -> None:
+    """Render a sleek top navigation header for authenticated workspace."""
+
+    col_brand, col_user, col_logout = st.columns([3.2, 2.2, 0.9])
+
+    with col_brand:
+        st.markdown(
+            "### 📘 TOEIC AI Tutor\n"
+            "<span style='font-size:0.86rem;opacity:0.75;'>"
+            "Gia sư AI cá nhân hóa · Reading Part 5–7 & Lộ trình thích ứng"
+            "</span>",
+            unsafe_allow_html=True,
+        )
+
+    with col_user:
+        st.markdown(
+            f"<div style='text-align:right;padding-top:0.55rem;'>"
+            f"<span style='font-weight:600;'>👤 {user.email}</span><br>"
+            f"<span style='font-size:0.8rem;opacity:0.7;'>"
+            f"Vai trò: {user.role} · Đang hoạt động"
+            f"</span></div>",
+            unsafe_allow_html=True,
+        )
+
+    with col_logout:
+        st.markdown("<div style='padding-top:0.45rem;'></div>", unsafe_allow_html=True)
+        if st.button(
+            "Đăng xuất",
+            key="toeic_logout",
+            use_container_width=True,
+        ):
+            clear_auth_session(
+                st.session_state,
+                cookies,
+            )
+            st.rerun()
+
+
 # =====================================================
 # 7. Main authentication UI
 # =====================================================
@@ -417,16 +459,22 @@ def _render_profile(
 
 def render_authentication(
     api_client: AuthAPIClient | None = None,
-) -> None:
-    """Render login, registration, or the current profile."""
+    *,
+    compact_header: bool = False,
+) -> PublicUser | None:
+    """Render login/registration gate or the authenticated user header/profile.
 
-    st.subheader("Tài khoản TOEIC")
+    Returns the authenticated PublicUser when logged in, or None otherwise.
+    """
+
+    if not compact_header:
+        st.subheader("Tài khoản TOEIC")
 
     # Initialize encrypted cookies.
     cookies = _create_cookie_manager()
 
     if cookies is None:
-        return
+        return None
 
     try:
         client = (
@@ -439,7 +487,7 @@ def render_authentication(
         st.error(
             "Cấu hình địa chỉ Backend không hợp lệ."
         )
-        return
+        return None
 
     had_token = TOKEN_KEY in st.session_state
 
@@ -478,11 +526,11 @@ def render_authentication(
                 )
 
             else:
-                _render_profile(
-                    user,
-                    cookies,
-                )
-                return
+                if compact_header:
+                    _render_compact_header(user, cookies)
+                else:
+                    _render_profile(user, cookies)
+                return user
 
         except AuthAPIError as error:
             if error.status_code in (401, 403):
@@ -510,11 +558,37 @@ def render_authentication(
                     )
                     st.rerun()
 
-                return
+                return None
 
     # -------------------------------------------------
-    # Anonymous user
+    # Anonymous user (Login / Register Gate)
     # -------------------------------------------------
+
+    if compact_header:
+        _, center_col, _ = st.columns([1.15, 1.7, 1.15])
+        with center_col:
+            st.markdown(
+                """
+                <div style="text-align:center; padding: 1.5rem 0 1rem 0;">
+                    <div style="font-size: 3rem; line-height: 1;">📘</div>
+                    <h1 style="margin: 0.4rem 0 0.25rem 0; font-size: 2rem;">TOEIC AI Tutor</h1>
+                    <p style="opacity: 0.78; font-size: 0.98rem; margin: 0;">
+                        Hệ thống gia sư AI cá nhân hóa · Luyện Reading Part 5–7,
+                        Full Test 100 câu và lộ trình học thích ứng.
+                    </p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            with st.container(border=True):
+                login_tab, register_tab = st.tabs(
+                    ["🔐 Đăng nhập", "✨ Đăng ký tài khoản"]
+                )
+                with login_tab:
+                    _render_login_form(client, cookies)
+                with register_tab:
+                    _render_registration_form(client)
+        return None
 
     login_tab, register_tab = st.tabs(
         ["Đăng nhập", "Đăng ký"]
@@ -528,3 +602,5 @@ def render_authentication(
 
     with register_tab:
         _render_registration_form(client)
+
+    return None
