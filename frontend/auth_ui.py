@@ -410,20 +410,23 @@ def _render_forgot_password_form(
                 st.error(str(error))
             else:
                 st.session_state["toeic_reset_email"] = cleaned_email
-                st.success(
-                    resp.get(
-                        "message",
-                        "Mã xác nhận đã được gửi về email của bạn. Vui lòng kiểm tra hộp thư đến hoặc thư rác.",
-                    )
+                st.session_state["toeic_reset_confirm_email"] = cleaned_email
+                st.session_state["toeic_reset_flash"] = resp.get(
+                    "message",
+                    "Mã xác nhận đã được gửi về email của bạn. Vui lòng kiểm tra hộp thư đến hoặc thư rác.",
                 )
+                st.rerun()
+
+    flash_msg = st.session_state.get("toeic_reset_flash")
+    if flash_msg:
+        st.success(flash_msg)
 
     st.divider()
     st.caption("Bước 2: Nhập mã xác nhận và mật khẩu mới.")
 
-    with st.form("toeic_reset_password_form", clear_on_submit=True):
+    with st.form("toeic_reset_password_form", clear_on_submit=False):
         confirm_email = st.text_input(
             "Email tài khoản",
-            value=st.session_state.get("toeic_reset_email", ""),
             placeholder="student@example.com",
             key="toeic_reset_confirm_email",
         )
@@ -481,6 +484,7 @@ def _render_forgot_password_form(
         return
 
     st.session_state.pop("toeic_reset_email", None)
+    st.session_state.pop("toeic_reset_flash", None)
     st.success(
         resp.get(
             "message",
