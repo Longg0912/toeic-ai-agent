@@ -23,10 +23,10 @@ API_BASE_URL = (
 
 
 NAV_ITEMS = [
-    ("dashboard", "🏠  Tổng quan"),
-    ("planner", "📅  Lộ trình học"),
-    ("quiz", "📝  Luyện thi TOEIC"),
-    ("tutor", "🤖  Gia sư AI"),
+    ("dashboard", "Tổng quan"),
+    ("planner", "Lộ trình học"),
+    ("quiz", "Luyện thi TOEIC"),
+    ("tutor", "Gia sư AI"),
 ]
 
 
@@ -108,7 +108,7 @@ HIDE_SIDEBAR_CSS = """
 def render_backend_status_block() -> None:
     """Render backend health check button cleanly without broken icons."""
     if st.button(
-        "🔌 Kiểm tra kết nối Backend",
+        "Kiểm tra kết nối Backend",
         key="toeic_backend_health_check",
         use_container_width=True,
     ):
@@ -125,7 +125,6 @@ def main() -> None:
 
     st.set_page_config(
         page_title="TOEIC AI Tutor",
-        page_icon="📘",
         layout="wide",
         initial_sidebar_state="expanded",
     )
@@ -153,7 +152,7 @@ def main() -> None:
         st.markdown(
             """
             <div class="parroto-brand">
-                <span class="parroto-brand-badge">📘</span>
+                <span class="parroto-brand-badge">T</span>
                 <span>TOEIC AI Tutor</span>
             </div>
             """,

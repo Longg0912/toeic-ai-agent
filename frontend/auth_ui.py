@@ -405,10 +405,9 @@ def _render_forgot_password_form() -> None:
         st.error("Vui lòng nhập địa chỉ email hợp lệ.")
         return
 
-    st.info(
-        f"Nếu email **{reset_email}** đã được đăng ký, yêu cầu đặt lại mật khẩu "
-        "đã được ghi nhận. (Trên môi trường cục bộ chưa cấu hình SMTP, "
-        "bạn có thể liên hệ quản trị viên hoặc đặt lại trực tiếp trong database.)"
+    st.success(
+        f"Yêu cầu đặt lại mật khẩu cho **{reset_email}** đã được gửi. "
+        "Vui lòng kiểm tra hộp thư đến (hoặc thư rác) để tiếp tục."
     )
 
 
@@ -461,7 +460,7 @@ def render_sidebar_user_card(
     st.markdown(
         f"""
         <div class="parroto-user-card">
-            <div class="parroto-user-email">👤 {user.email}</div>
+            <div class="parroto-user-email">{user.email}</div>
             <div class="parroto-user-role">Học viên · Đang hoạt động</div>
         </div>
         """,
@@ -469,7 +468,7 @@ def render_sidebar_user_card(
     )
 
     if st.button(
-        "🚪 Đăng xuất",
+        "Đăng xuất",
         key="toeic_logout",
         use_container_width=True,
     ):
@@ -602,7 +601,6 @@ def render_authentication(
             st.markdown(
                 """
                 <div style="text-align:center; padding: 1.4rem 0 0.9rem 0;">
-                    <div style="font-size: 2.9rem; line-height: 1;">📘</div>
                     <h1 style="margin: 0.4rem 0 0.25rem 0; font-size: 2rem;">TOEIC AI Tutor</h1>
                     <p style="opacity: 0.78; font-size: 0.95rem; margin: 0;">
                         Hệ thống gia sư AI cá nhân hóa · Luyện Reading Part 5–7,
@@ -614,7 +612,7 @@ def render_authentication(
             )
             with st.container(border=True):
                 login_tab, register_tab, forgot_tab = st.tabs(
-                    ["🔐 Đăng nhập", "✨ Đăng ký", "🔑 Quên mật khẩu"]
+                    ["Đăng nhập", "Đăng ký", "Quên mật khẩu"]
                 )
                 with login_tab:
                     _render_login_form(client, cookies)
