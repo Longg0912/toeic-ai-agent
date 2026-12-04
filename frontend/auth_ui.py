@@ -539,11 +539,12 @@ def render_sidebar_user_card(
 ) -> None:
     """Render a compact user profile + logout button at the bottom of the sidebar."""
 
+    role_label = "Quản trị viên" if user.role == "admin" else "Học viên"
     st.markdown(
         f"""
         <div class="parroto-user-card">
             <div class="parroto-user-email">{user.email}</div>
-            <div class="parroto-user-role">Học viên · Đang hoạt động</div>
+            <div class="parroto-user-role">{role_label} · Đang hoạt động</div>
         </div>
         """,
         unsafe_allow_html=True,

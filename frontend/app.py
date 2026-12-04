@@ -1,15 +1,19 @@
-"""Streamlit application for TOEIC AI Tutor (Parroto-inspired sidebar + Auth Gate)."""
+"""Streamlit application for TOEIC AI Tutor (Role-based Student & Admin Workspaces)."""
 
 import os
 
 import streamlit as st
 
+from frontend.admin_ui import (
+    render_admin_overview_page,
+    render_admin_questions_page,
+    render_admin_users_page,
+)
 from frontend.api_client import check_backend_health
 from frontend.auth_ui import (
     render_authentication,
     render_sidebar_user_card,
 )
-from frontend.admin_ui import render_admin_interface
 from frontend.dashboard_ui import render_dashboard_interface
 from frontend.mistake_ui import render_mistake_interface
 from frontend.quiz_ui import render_quiz_interface
@@ -24,12 +28,18 @@ API_BASE_URL = (
 ).strip().rstrip("/")
 
 
-NAV_ITEMS = [
+STUDENT_NAV_ITEMS = [
     ("dashboard", "Tổng quan"),
     ("planner", "Lộ trình học"),
     ("quiz", "Luyện thi TOEIC"),
     ("mistakes", "Sổ tay lỗi sai"),
     ("tutor", "Gia sư AI"),
+]
+
+ADMIN_NAV_ITEMS = [
+    ("admin_overview", "Tổng quan hệ thống"),
+    ("admin_questions", "Quản lý câu hỏi"),
+    ("admin_users", "Quản lý người dùng"),
 ]
 
 
@@ -41,11 +51,9 @@ BASE_CSS = """
     padding-bottom: 2.5rem;
     max-width: 1200px;
   }
-  /* Rounded modern cards */
   div[data-testid="stVerticalBlockBorderWrapper"] {
     border-radius: 14px;
   }
-  /* Parroto-style sidebar branding */
   .parroto-brand {
     display: flex;
     align-items: center;
@@ -65,7 +73,6 @@ BASE_CSS = """
     justify-content: center;
     font-size: 1.2rem;
   }
-  /* Sidebar nav buttons */
   section[data-testid="stSidebar"] div.stButton > button {
     justify-content: flex-start;
     text-align: left;
@@ -80,7 +87,6 @@ BASE_CSS = """
     border: 1px solid rgba(59, 130, 246, 0.35);
     font-weight: 700;
   }
-  /* Sidebar user card */
   .parroto-user-card {
     padding: 0.65rem 0.8rem;
     border-radius: 10px;
@@ -109,7 +115,7 @@ HIDE_SIDEBAR_CSS = """
 
 
 def render_backend_status_block() -> None:
-    """Render backend health check button cleanly without broken icons."""
+    """Render backend health check button cleanly."""
     if st.button(
         "Kiểm tra kết nối Backend",
         key="toeic_backend_health_check",
@@ -124,7 +130,7 @@ def render_backend_status_block() -> None:
 
 
 def main() -> None:
-    """Render the TOEIC AI Tutor application with Auth Gate + Parroto-style Sidebar."""
+    """Render the TOEIC AI Tutor application with separated Admin & Student workspaces."""
 
     st.set_page_config(
         page_title="TOEIC AI Tutor",
@@ -146,31 +152,29 @@ def main() -> None:
         return
 
     user, cookies = auth_state
+    is_admin = user.role == "admin"
 
-    if "toeic_active_nav" not in st.session_state:
-        st.session_state["toeic_active_nav"] = "dashboard"
+    nav_items = ADMIN_NAV_ITEMS if is_admin else STUDENT_NAV_ITEMS
+    valid_keys = {key for key, _ in nav_items}
+    default_key = nav_items[0][0]
 
-    # 2. Parroto-style Left Sidebar
+    if st.session_state.get("toeic_active_nav") not in valid_keys:
+        st.session_state["toeic_active_nav"] = default_key
+
+    # 2. Role-specific Left Sidebar
+    brand_title = "TOEIC Admin" if is_admin else "TOEIC AI Tutor"
     with st.sidebar:
         st.markdown(
-            """
+            f"""
             <div class="parroto-brand">
                 <span class="parroto-brand-badge">T</span>
-                <span>TOEIC AI Tutor</span>
+                <span>{brand_title}</span>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        nav_items = list(NAV_ITEMS)
-        if user.role == "admin":
-            nav_items.append(("admin", "Quản trị"))
-
         active_nav = st.session_state["toeic_active_nav"]
-        if active_nav == "admin" and user.role != "admin":
-            active_nav = "dashboard"
-            st.session_state["toeic_active_nav"] = "dashboard"
-
         for nav_key, nav_label in nav_items:
             is_active = active_nav == nav_key
             if st.button(
@@ -188,18 +192,24 @@ def main() -> None:
 
     # 3. Main Content Area
     current_page = st.session_state["toeic_active_nav"]
-    if current_page == "dashboard":
-        render_dashboard_interface(API_BASE_URL)
-    elif current_page == "planner":
-        render_study_plan_interface(API_BASE_URL)
-    elif current_page == "quiz":
-        render_quiz_interface(API_BASE_URL)
-    elif current_page == "mistakes":
-        render_mistake_interface(API_BASE_URL)
-    elif current_page == "tutor":
-        render_tutor_interface(API_BASE_URL)
-    elif current_page == "admin" and user.role == "admin":
-        render_admin_interface(API_BASE_URL)
+    if is_admin:
+        if current_page == "admin_overview":
+            render_admin_overview_page(API_BASE_URL)
+        elif current_page == "admin_questions":
+            render_admin_questions_page(API_BASE_URL)
+        elif current_page == "admin_users":
+            render_admin_users_page(API_BASE_URL)
+    else:
+        if current_page == "dashboard":
+            render_dashboard_interface(API_BASE_URL)
+        elif current_page == "planner":
+            render_study_plan_interface(API_BASE_URL)
+        elif current_page == "quiz":
+            render_quiz_interface(API_BASE_URL)
+        elif current_page == "mistakes":
+            render_mistake_interface(API_BASE_URL)
+        elif current_page == "tutor":
+            render_tutor_interface(API_BASE_URL)
 
 
 if __name__ == "__main__":

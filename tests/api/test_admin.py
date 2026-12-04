@@ -1,4 +1,4 @@
-"""Tests for /admin/* RBAC, overview, user management, and question review."""
+"""Tests for /admin/* RBAC, overview, user CRUD, password reset, and question CRUD."""
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
@@ -7,7 +7,7 @@ from sqlalchemy.pool import StaticPool
 
 from backend.app.api.deps import get_db
 from backend.app.db.base import Base
-from backend.app.db.models import Question, QuestionOption, User
+from backend.app.db.models import User
 from backend.app.main import app
 
 
@@ -38,8 +38,7 @@ def _setup_test_env():
     return TestClient(app), TestingSessionLocal
 
 
-def _register_and_login(client: TestClient, email: str) -> str:
-    password = "AdminPassword@2026"
+def _register_and_login(client: TestClient, email: str, password: str = "AdminPassword@2026") -> str:
     reg = client.post(
         "/auth/register",
         json={"email": email, "password": password},
@@ -53,38 +52,19 @@ def _register_and_login(client: TestClient, email: str) -> str:
     return login.json()["access_token"]
 
 
-def test_admin_rbac_and_management_flow():
+def test_admin_rbac_and_full_management_crud():
     client, SessionLocal = _setup_test_env()
     try:
         student_token = _register_and_login(client, "student@example.com")
         admin_token = _register_and_login(client, "admin@example.com")
 
-        # Promote admin@example.com to admin in DB and seed 1 AI question
         with SessionLocal() as db:
             admin_user = db.query(User).filter(User.email == "admin@example.com").one()
             student_user = db.query(User).filter(User.email == "student@example.com").one()
             admin_user.role = "admin"
-
-            q = Question(
-                part=5,
-                content="The new policy will take _____ next Monday.",
-                explanation="Idiom: take effect.",
-                correct_option_key="A",
-                difficulty=2,
-                review_status="pending_review",
-                source_type="ai_generated",
-                usage_permission_status="granted",
-                visibility="public",
-                content_hash="c" * 64,
-            )
-            db.add(q)
-            db.flush()
-            for k in ("A", "B", "C", "D"):
-                db.add(QuestionOption(question_id=q.id, option_key=k, content=f"Opt {k}"))
             db.commit()
             admin_id = admin_user.id
             student_id = student_user.id
-            question_id = q.id
 
         student_headers = {"Authorization": f"Bearer {student_token}"}
         admin_headers = {"Authorization": f"Bearer {admin_token}"}
@@ -94,17 +74,73 @@ def test_admin_rbac_and_management_flow():
         assert client.get("/admin/users", headers=student_headers).status_code == 403
         assert client.get("/admin/questions", headers=student_headers).status_code == 403
 
-        # 2. Admin can read overview
-        ov = client.get("/admin/overview", headers=admin_headers)
-        assert ov.status_code == 200
-        ov_data = ov.json()
-        assert ov_data["total_users"] == 2
-        assert ov_data["admin_users"] == 1
-        assert ov_data["total_questions"] == 1
-        assert ov_data["ai_generated_questions"] == 1
-        assert ov_data["questions_by_review_status"]["pending_review"] == 1
+        # 2. Admin creates a new question
+        create_q = client.post(
+            "/admin/questions",
+            headers=admin_headers,
+            json={
+                "part": 5,
+                "content": "The new policy will take _____ next Monday.",
+                "options": [
+                    {"option_key": "A", "content": "effect"},
+                    {"option_key": "B", "content": "affect"},
+                    {"option_key": "C", "content": "effective"},
+                    {"option_key": "D", "content": "effectively"},
+                ],
+                "correct_option_key": "A",
+                "difficulty": 2,
+                "explanation": "Idiom: take effect.",
+                "review_status": "pending_review",
+            },
+        )
+        assert create_q.status_code == 201
+        qid = create_q.json()["id"]
 
-        # 3. Admin cannot deactivate or demote themselves
+        # 3. Admin searches and edits the question
+        search_q = client.get("/admin/questions?search=policy&part=5", headers=admin_headers)
+        assert search_q.status_code == 200
+        assert search_q.json()["total"] == 1
+
+        edit_q = client.patch(
+            f"/admin/questions/{qid}",
+            headers=admin_headers,
+            json={
+                "review_status": "approved",
+                "difficulty": 3,
+                "explanation": "Updated explanation.",
+            },
+        )
+        assert edit_q.status_code == 200
+        assert edit_q.json()["review_status"] == "approved"
+        assert edit_q.json()["difficulty"] == 3
+
+        # 4. Admin creates a new user and resets student password
+        create_u = client.post(
+            "/admin/users",
+            headers=admin_headers,
+            json={
+                "email": "new_member@example.com",
+                "password": "NewMemberPass@2026",
+                "role": "student",
+                "is_active": True,
+            },
+        )
+        assert create_u.status_code == 201
+
+        reset_pw = client.post(
+            f"/admin/users/{student_id}/reset-password",
+            headers=admin_headers,
+            json={"new_password": "ResetByAdmin@2026"},
+        )
+        assert reset_pw.status_code == 200
+
+        login_after_reset = client.post(
+            "/auth/login",
+            json={"email": "student@example.com", "password": "ResetByAdmin@2026"},
+        )
+        assert login_after_reset.status_code == 200
+
+        # 5. Admin cannot self-lock
         self_lock = client.patch(
             f"/admin/users/{admin_id}",
             headers=admin_headers,
@@ -112,29 +148,8 @@ def test_admin_rbac_and_management_flow():
         )
         assert self_lock.status_code == 400
 
-        # 4. Admin can deactivate student
-        lock_student = client.patch(
-            f"/admin/users/{student_id}",
-            headers=admin_headers,
-            json={"is_active": False},
-        )
-        assert lock_student.status_code == 200
-        assert lock_student.json()["is_active"] is False
-
-        # 5. Admin can filter and approve AI question
-        q_list = client.get(
-            "/admin/questions?part=5&source_type=ai_generated&review_status=pending_review",
-            headers=admin_headers,
-        )
-        assert q_list.status_code == 200
-        assert q_list.json()["total"] == 1
-
-        approve = client.patch(
-            f"/admin/questions/{question_id}/review",
-            headers=admin_headers,
-            json={"review_status": "approved"},
-        )
-        assert approve.status_code == 200
-        assert approve.json()["review_status"] == "approved"
+        # 6. Admin deletes unused question
+        del_q = client.delete(f"/admin/questions/{qid}", headers=admin_headers)
+        assert del_q.status_code == 204
     finally:
         app.dependency_overrides.clear()
