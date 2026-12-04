@@ -1,5 +1,6 @@
 """Streamlit UI for TOEIC Reading (Part 5-7) practice, Full Test, and history."""
 
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -717,8 +718,14 @@ def _render_review_items(
 
             explanation = item.get("explanation")
             if submitted and explanation:
-                st.markdown("**Giải thích:**")
-                st.write(explanation)
+                if re.search(r"[\u4e00-\u9fff]", explanation):
+                    st.caption(
+                        "💡 Giải thích gốc chưa có bản tiếng Việt. "
+                        "Nhấn '🤖 Giải thích bằng Gemini' bên dưới để xem lời giải tiếng Việt chi tiết."
+                    )
+                else:
+                    st.markdown("**Giải thích:**")
+                    st.write(explanation)
 
             skill_codes = item.get("skill_codes", [])
             if skill_codes:

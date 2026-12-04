@@ -4,40 +4,62 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <style>
-    :root { color-scheme: light dark; font-family: sans-serif; }
+    :root {
+      color-scheme: light dark;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --text-color: #1f2937;
+      --secondary-text-color: #6b7280;
+      --background-color: #ffffff;
+      --secondary-background-color: #f8fafc;
+      --border-color: rgba(128, 128, 128, 0.28);
+      --option-bg: rgba(128, 128, 128, 0.08);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --text-color: #f3f4f6;
+        --secondary-text-color: #cbd5e1;
+        --background-color: #0e1117;
+        --secondary-background-color: #1a1f2c;
+        --border-color: rgba(255, 255, 255, 0.18);
+        --option-bg: rgba(255, 255, 255, 0.06);
+      }
+    }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
       padding: 0;
       width: 100%;
       overflow: hidden;
-      color: var(--text-color, #262730);
+      color: var(--text-color);
       background: transparent;
       font-size: 14px;
     }
     #root {
       position: relative;
       width: 100%;
-      border: 1px solid var(--border-color, #d8dbe2);
+      border: 1px solid var(--border-color);
       border-radius: 10px;
       padding: 14px;
-      background: var(--secondary-background-color, transparent);
+      background: var(--secondary-background-color);
+      color: var(--text-color);
       overflow: visible;
     }
     .hint {
       margin: 0 0 12px;
-      color: var(--secondary-text-color, #8b93a1);
+      color: var(--secondary-text-color);
       font-size: 12px;
       line-height: 1.5;
     }
     .question {
       margin: 0 0 14px;
+      color: var(--text-color);
       line-height: 1.7;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
       user-select: text;
       cursor: text;
       font-size: 15px;
+      font-weight: 500;
     }
     #options {
       display: grid;
@@ -45,15 +67,16 @@
     }
     .option {
       padding: 9px 11px;
-      border: 1px solid var(--border-color, rgba(128,128,128,.2));
+      border: 1px solid var(--border-color);
       border-radius: 8px;
-      background: var(--background-color, rgba(128,128,128,.06));
+      background: var(--option-bg);
+      color: var(--text-color);
       line-height: 1.55;
       overflow-wrap: anywhere;
       user-select: text;
       cursor: text;
     }
-    .option strong { margin-right: 7px; }
+    .option strong { margin-right: 7px; color: var(--text-color); }
     #selection-toolbar {
       position: fixed;
       z-index: 999999;
@@ -109,6 +132,33 @@
       let currentSelection = null;
       let lastSentSelection = null;
       let resizeObserver = null;
+
+      function applyTheme(theme) {
+        if (!theme || typeof theme !== "object") return;
+        const style = document.documentElement.style;
+        if (theme.textColor) {
+          style.setProperty("--text-color", theme.textColor);
+        }
+        if (theme.backgroundColor) {
+          style.setProperty("--background-color", theme.backgroundColor);
+        }
+        if (theme.secondaryBackgroundColor) {
+          style.setProperty("--secondary-background-color", theme.secondaryBackgroundColor);
+        }
+        const isDark = theme.base === "dark";
+        style.setProperty(
+          "--secondary-text-color",
+          isDark ? "#cbd5e1" : "#6b7280"
+        );
+        style.setProperty(
+          "--border-color",
+          isDark ? "rgba(255, 255, 255, 0.22)" : "rgba(15, 23, 42, 0.18)"
+        );
+        style.setProperty(
+          "--option-bg",
+          isDark ? "rgba(255, 255, 255, 0.06)" : "rgba(15, 23, 42, 0.04)"
+        );
+      }
 
       function sendMessage(type, extra = {}) {
         window.parent.postMessage({
@@ -171,8 +221,6 @@
       function updateSelectionToolbar() {
         const payload = getSelectionPayload();
         if (!payload) {
-          // Do not clear a valid selection while the learner is moving
-          // the pointer from the selected text to the toolbar.
           if (!toolbar.matches(":hover")) {
             currentSelection = null;
             hideToolbar();
@@ -202,7 +250,8 @@
         toolbar.classList.add("visible");
       }
 
-      function render(args) {
+      function render(args, theme) {
+        applyTheme(theme);
         const componentArgs = args || {};
         currentSelection = null;
         lastSentSelection = null;
@@ -233,15 +282,12 @@
         setFrameHeight();
       }
 
-      // selectionchange also catches keyboard selection and cases where
-      // mouseup is handled outside the text node.
       document.addEventListener("selectionchange", () => {
         requestAnimationFrame(updateSelectionToolbar);
       });
       root.addEventListener("mouseup", updateSelectionToolbar);
       root.addEventListener("keyup", updateSelectionToolbar);
 
-      // Preserve the browser selection when the floating action is pressed.
       askButton.addEventListener("pointerdown", event => {
         event.preventDefault();
       });
@@ -277,7 +323,7 @@
 
       window.addEventListener("message", event => {
         const data = event.data || {};
-        if (data.type === "streamlit:render") render(data.args);
+        if (data.type === "streamlit:render") render(data.args, data.theme);
       });
 
       if (window.ResizeObserver) {
