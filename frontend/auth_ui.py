@@ -3,10 +3,11 @@
 Features:
 - Student registration form.
 - Student login form.
+- Forgot password guidance / request form.
 - JWT access-token session management.
 - Encrypted cookie persistence.
 - Restore login after browser refresh.
-- Current-user profile or compact workspace top bar.
+- Current-user profile or sidebar user card.
 - Logout.
 
 Passwords are not copied to custom session-state fields.
@@ -372,7 +373,47 @@ def _render_registration_form(
 
 
 # =====================================================
-# 6. Current user profile / compact top bar
+# 6. Forgot password form
+# =====================================================
+
+
+def _render_forgot_password_form() -> None:
+    """Display a forgot-password request form."""
+
+    st.caption(
+        "Nhập email tài khoản của bạn để nhận hướng dẫn đặt lại mật khẩu."
+    )
+
+    with st.form("toeic_forgot_password_form", clear_on_submit=True):
+        reset_email = st.text_input(
+            "Email tài khoản",
+            placeholder="student@example.com",
+            key="toeic_forgot_email",
+        )
+        submitted = st.form_submit_button(
+            "Gửi yêu cầu đặt lại mật khẩu",
+            key="toeic_forgot_submit",
+            type="primary",
+            use_container_width=True,
+        )
+
+    if not submitted:
+        return
+
+    reset_email = reset_email.strip()
+    if not reset_email or "@" not in reset_email:
+        st.error("Vui lòng nhập địa chỉ email hợp lệ.")
+        return
+
+    st.info(
+        f"Nếu email **{reset_email}** đã được đăng ký, yêu cầu đặt lại mật khẩu "
+        "đã được ghi nhận. (Trên môi trường cục bộ chưa cấu hình SMTP, "
+        "bạn có thể liên hệ quản trị viên hoặc đặt lại trực tiếp trong database.)"
+    )
+
+
+# =====================================================
+# 7. Current user profile / sidebar user card
 # =====================================================
 
 
@@ -411,49 +452,36 @@ def _render_profile(
         st.rerun()
 
 
-def _render_compact_header(
+def render_sidebar_user_card(
     user: PublicUser,
-    cookies: EncryptedCookieManager,
+    cookies: EncryptedCookieManager | None,
 ) -> None:
-    """Render a sleek top navigation header for authenticated workspace."""
+    """Render a compact user profile + logout button at the bottom of the sidebar."""
 
-    col_brand, col_user, col_logout = st.columns([3.2, 2.2, 0.9])
+    st.markdown(
+        f"""
+        <div class="parroto-user-card">
+            <div class="parroto-user-email">👤 {user.email}</div>
+            <div class="parroto-user-role">Học viên · Đang hoạt động</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
-    with col_brand:
-        st.markdown(
-            "### 📘 TOEIC AI Tutor\n"
-            "<span style='font-size:0.86rem;opacity:0.75;'>"
-            "Gia sư AI cá nhân hóa · Reading Part 5–7 & Lộ trình thích ứng"
-            "</span>",
-            unsafe_allow_html=True,
+    if st.button(
+        "🚪 Đăng xuất",
+        key="toeic_logout",
+        use_container_width=True,
+    ):
+        clear_auth_session(
+            st.session_state,
+            cookies,
         )
-
-    with col_user:
-        st.markdown(
-            f"<div style='text-align:right;padding-top:0.55rem;'>"
-            f"<span style='font-weight:600;'>👤 {user.email}</span><br>"
-            f"<span style='font-size:0.8rem;opacity:0.7;'>"
-            f"Vai trò: {user.role} · Đang hoạt động"
-            f"</span></div>",
-            unsafe_allow_html=True,
-        )
-
-    with col_logout:
-        st.markdown("<div style='padding-top:0.45rem;'></div>", unsafe_allow_html=True)
-        if st.button(
-            "Đăng xuất",
-            key="toeic_logout",
-            use_container_width=True,
-        ):
-            clear_auth_session(
-                st.session_state,
-                cookies,
-            )
-            st.rerun()
+        st.rerun()
 
 
 # =====================================================
-# 7. Main authentication UI
+# 8. Main authentication UI
 # =====================================================
 
 
@@ -461,10 +489,15 @@ def render_authentication(
     api_client: AuthAPIClient | None = None,
     *,
     compact_header: bool = False,
-) -> PublicUser | None:
-    """Render login/registration gate or the authenticated user header/profile.
+) -> tuple[PublicUser, EncryptedCookieManager] | PublicUser | None:
+    """Render login/registration/forgot-password gate or authenticated state.
 
-    Returns the authenticated PublicUser when logged in, or None otherwise.
+    When compact_header=False (default, used by unit tests):
+        renders full profile when logged in and returns PublicUser | None.
+    When compact_header=True (used by app.py Parroto-style workspace):
+        renders centered login/register/forgot-password card when anonymous;
+        when logged in, returns (PublicUser, cookies) without drawing the top bar
+        so app.py can place the user card cleanly in the sidebar.
     """
 
     if not compact_header:
@@ -527,9 +560,8 @@ def render_authentication(
 
             else:
                 if compact_header:
-                    _render_compact_header(user, cookies)
-                else:
-                    _render_profile(user, cookies)
+                    return (user, cookies)
+                _render_profile(user, cookies)
                 return user
 
         except AuthAPIError as error:
@@ -561,7 +593,7 @@ def render_authentication(
                 return None
 
     # -------------------------------------------------
-    # Anonymous user (Login / Register Gate)
+    # Anonymous user (Login / Register / Forgot Password Gate)
     # -------------------------------------------------
 
     if compact_header:
@@ -569,10 +601,10 @@ def render_authentication(
         with center_col:
             st.markdown(
                 """
-                <div style="text-align:center; padding: 1.5rem 0 1rem 0;">
-                    <div style="font-size: 3rem; line-height: 1;">📘</div>
+                <div style="text-align:center; padding: 1.4rem 0 0.9rem 0;">
+                    <div style="font-size: 2.9rem; line-height: 1;">📘</div>
                     <h1 style="margin: 0.4rem 0 0.25rem 0; font-size: 2rem;">TOEIC AI Tutor</h1>
-                    <p style="opacity: 0.78; font-size: 0.98rem; margin: 0;">
+                    <p style="opacity: 0.78; font-size: 0.95rem; margin: 0;">
                         Hệ thống gia sư AI cá nhân hóa · Luyện Reading Part 5–7,
                         Full Test 100 câu và lộ trình học thích ứng.
                     </p>
@@ -581,13 +613,15 @@ def render_authentication(
                 unsafe_allow_html=True,
             )
             with st.container(border=True):
-                login_tab, register_tab = st.tabs(
-                    ["🔐 Đăng nhập", "✨ Đăng ký tài khoản"]
+                login_tab, register_tab, forgot_tab = st.tabs(
+                    ["🔐 Đăng nhập", "✨ Đăng ký", "🔑 Quên mật khẩu"]
                 )
                 with login_tab:
                     _render_login_form(client, cookies)
                 with register_tab:
                     _render_registration_form(client)
+                with forgot_tab:
+                    _render_forgot_password_form()
         return None
 
     login_tab, register_tab = st.tabs(

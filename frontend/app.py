@@ -1,11 +1,14 @@
-"""Streamlit application for TOEIC AI Tutor."""
+"""Streamlit application for TOEIC AI Tutor (Parroto-inspired sidebar + Auth Gate)."""
 
 import os
 
 import streamlit as st
 
 from frontend.api_client import check_backend_health
-from frontend.auth_ui import render_authentication
+from frontend.auth_ui import (
+    render_authentication,
+    render_sidebar_user_card,
+)
 from frontend.dashboard_ui import render_dashboard_interface
 from frontend.quiz_ui import render_quiz_interface
 from frontend.study_plan_ui import render_study_plan_interface
@@ -19,110 +22,170 @@ API_BASE_URL = (
 ).strip().rstrip("/")
 
 
-CUSTOM_CSS = """
+NAV_ITEMS = [
+    ("dashboard", "🏠  Tổng quan"),
+    ("planner", "📅  Lộ trình học"),
+    ("quiz", "📝  Luyện thi TOEIC"),
+    ("tutor", "🤖  Gia sư AI"),
+]
+
+
+BASE_CSS = """
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" />
 <style>
   .block-container {
-    padding-top: 1.6rem;
+    padding-top: 1.5rem;
     padding-bottom: 2.5rem;
-    max-width: 1180px;
+    max-width: 1200px;
   }
-  /* Polished horizontal tabs */
-  .stTabs [data-baseweb="tab-list"] {
-    gap: 8px;
-    border-bottom: 1px solid rgba(128, 128, 128, 0.22);
-    padding-bottom: 4px;
-  }
-  .stTabs [data-baseweb="tab"] {
-    height: 44px;
-    padding: 0 18px;
-    border-radius: 8px 8px 0 0;
-    font-weight: 600;
-    font-size: 0.96rem;
-  }
-  /* Subtle card elevation */
+  /* Rounded modern cards */
   div[data-testid="stVerticalBlockBorderWrapper"] {
-    border-radius: 12px;
+    border-radius: 14px;
   }
-  /* Hide sidebar completely for a clean tabbed workspace */
-  section[data-testid="stSidebar"] {
-    display: none;
+  /* Parroto-style sidebar branding */
+  .parroto-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0.2rem 0.25rem 0.9rem 0.25rem;
+    font-size: 1.25rem;
+    font-weight: 700;
   }
-  button[data-testid="stSidebarCollapsedControl"] {
-    display: none;
+  .parroto-brand-badge {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #2563eb, #3b82f6);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.2rem;
+  }
+  /* Sidebar nav buttons */
+  section[data-testid="stSidebar"] div.stButton > button {
+    justify-content: flex-start;
+    text-align: left;
+    border-radius: 10px;
+    padding: 0.55rem 0.85rem;
+    font-weight: 500;
+    border: 1px solid transparent;
+  }
+  section[data-testid="stSidebar"] div.stButton > button[kind="primary"] {
+    background: rgba(37, 99, 235, 0.16);
+    color: #3b82f6;
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    font-weight: 700;
+  }
+  /* Sidebar user card */
+  .parroto-user-card {
+    padding: 0.65rem 0.8rem;
+    border-radius: 10px;
+    border: 1px solid rgba(128, 128, 128, 0.22);
+    margin-bottom: 0.5rem;
+  }
+  .parroto-user-email {
+    font-size: 0.85rem;
+    font-weight: 600;
+    word-break: break-all;
+  }
+  .parroto-user-role {
+    font-size: 0.76rem;
+    opacity: 0.72;
+    margin-top: 2px;
   }
 </style>
 """
 
+HIDE_SIDEBAR_CSS = """
+<style>
+  section[data-testid="stSidebar"] { display: none; }
+  button[data-testid="stSidebarCollapsedControl"] { display: none; }
+</style>
+"""
 
-def render_backend_status_footer() -> None:
-    """Render a subtle backend health check popover/expander at the bottom."""
-    with st.expander("⚙️ Trạng thái kết nối hệ thống", expanded=False):
-        col_info, col_btn = st.columns([3, 1])
-        with col_info:
-            st.caption(f"FastAPI Backend: `{API_BASE_URL}`")
-        with col_btn:
-            if st.button(
-                "Kiểm tra kết nối",
-                key="toeic_backend_health_check",
-                use_container_width=True,
-            ):
-                with st.spinner("Đang kết nối FastAPI..."):
-                    result = check_backend_health(API_BASE_URL)
-                if result.healthy:
-                    st.success(result.message)
-                else:
-                    st.error(result.message)
+
+def render_backend_status_block() -> None:
+    """Render backend health check button cleanly without broken icons."""
+    if st.button(
+        "🔌 Kiểm tra kết nối Backend",
+        key="toeic_backend_health_check",
+        use_container_width=True,
+    ):
+        with st.spinner("Đang kết nối FastAPI..."):
+            result = check_backend_health(API_BASE_URL)
+        if result.healthy:
+            st.success(result.message)
+        else:
+            st.error(result.message)
 
 
 def main() -> None:
-    """Render the TOEIC AI Tutor application with Auth Gate + Tabbed Workspace."""
+    """Render the TOEIC AI Tutor application with Auth Gate + Parroto-style Sidebar."""
 
     st.set_page_config(
         page_title="TOEIC AI Tutor",
         page_icon="📘",
         layout="wide",
-        initial_sidebar_state="collapsed",
+        initial_sidebar_state="expanded",
     )
 
-    st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+    st.markdown(BASE_CSS, unsafe_allow_html=True)
 
-    # 1. Auth Gate: shows centered Login/Register when anonymous,
-    #    or compact top header bar when authenticated.
-    user = render_authentication(compact_header=True)
+    # 1. Auth Gate
+    auth_state = render_authentication(compact_header=True)
 
-    if user is None:
-        st.markdown("<div style='height: 1.5rem;'></div>", unsafe_allow_html=True)
+    if auth_state is None:
+        st.markdown(HIDE_SIDEBAR_CSS, unsafe_allow_html=True)
+        st.markdown("<div style='height: 1rem;'></div>", unsafe_allow_html=True)
         _, center_col, _ = st.columns([1.15, 1.7, 1.15])
         with center_col:
-            render_backend_status_footer()
+            render_backend_status_block()
         return
 
-    st.divider()
+    user, cookies = auth_state
 
-    # 2. Tabbed Workspace for authenticated learners
-    tab_dashboard, tab_planner, tab_quiz, tab_tutor = st.tabs(
-        [
-            "📊 Tổng quan",
-            "📅 Lộ trình học",
-            "📝 Luyện thi TOEIC",
-            "🤖 Gia sư AI",
-        ]
-    )
+    if "toeic_active_nav" not in st.session_state:
+        st.session_state["toeic_active_nav"] = "dashboard"
 
-    with tab_dashboard:
+    # 2. Parroto-style Left Sidebar
+    with st.sidebar:
+        st.markdown(
+            """
+            <div class="parroto-brand">
+                <span class="parroto-brand-badge">📘</span>
+                <span>TOEIC AI Tutor</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        active_nav = st.session_state["toeic_active_nav"]
+        for nav_key, nav_label in NAV_ITEMS:
+            is_active = active_nav == nav_key
+            if st.button(
+                nav_label,
+                key=f"toeic_nav_{nav_key}",
+                type="primary" if is_active else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["toeic_active_nav"] = nav_key
+                st.rerun()
+
+        st.divider()
+        render_sidebar_user_card(user, cookies)
+        render_backend_status_block()
+
+    # 3. Main Content Area
+    current_page = st.session_state["toeic_active_nav"]
+    if current_page == "dashboard":
         render_dashboard_interface(API_BASE_URL)
-
-    with tab_planner:
+    elif current_page == "planner":
         render_study_plan_interface(API_BASE_URL)
-
-    with tab_quiz:
+    elif current_page == "quiz":
         render_quiz_interface(API_BASE_URL)
-
-    with tab_tutor:
+    elif current_page == "tutor":
         render_tutor_interface(API_BASE_URL)
-
-    st.divider()
-    render_backend_status_footer()
 
 
 if __name__ == "__main__":
