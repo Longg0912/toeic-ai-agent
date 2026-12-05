@@ -31,6 +31,9 @@ from backend.app.api.routes.tutor import (
 from backend.app.api.routes.tutor_chat import (
     router as tutor_chat_router,
 )
+from backend.app.api.routes.vocab import (
+    router as vocab_router,
+)
 
 app = FastAPI(
     title="TOEIC Tutor Agent API",
@@ -52,6 +55,7 @@ app.include_router(tutor_chat_router)
 app.include_router(study_plans_router)
 app.include_router(dashboard_router)
 app.include_router(admin_router)
+app.include_router(vocab_router)
 
 
 @app.exception_handler(RequestValidationError)

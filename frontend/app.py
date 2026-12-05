@@ -19,6 +19,7 @@ from frontend.mistake_ui import render_mistake_interface
 from frontend.quiz_ui import render_quiz_interface
 from frontend.study_plan_ui import render_study_plan_interface
 from frontend.tutor_ui import render_tutor_interface
+from frontend.vocab_ui import render_vocab_interface
 
 
 DEFAULT_API_URL = "http://127.0.0.1:8765"
@@ -33,6 +34,7 @@ STUDENT_NAV_ITEMS = [
     ("planner", "Lộ trình học"),
     ("quiz", "Luyện thi TOEIC"),
     ("mistakes", "Sổ tay lỗi sai"),
+    ("vocab", "Sổ từ vựng"),
     ("tutor", "Gia sư AI"),
 ]
 
@@ -208,6 +210,8 @@ def main() -> None:
             render_quiz_interface(API_BASE_URL)
         elif current_page == "mistakes":
             render_mistake_interface(API_BASE_URL)
+        elif current_page == "vocab":
+            render_vocab_interface(API_BASE_URL)
         elif current_page == "tutor":
             render_tutor_interface(API_BASE_URL)
 
