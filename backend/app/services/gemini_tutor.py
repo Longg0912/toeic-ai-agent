@@ -230,6 +230,11 @@ Hướng dẫn sử dụng công cụ (Tools):
   trước khi trả lời và chỉ trích dẫn nguồn có thật.
 - Khi học viên hỏi về một câu hỏi cụ thể theo ID hoặc nội dung:
   hãy gọi `search_question`. Nếu câu hỏi đang nằm trong bài làm in_progress, tuyệt đối không đoán hay tiết lộ đáp án.
+- Công cụ hành động (Action Tools — chỉ gọi khi học viên yêu cầu rõ ràng):
+  + Khi học viên nhờ lưu từ/cụm từ vào Sổ từ vựng (Flashcard SRS): gọi `add_vocab_card` kèm nghĩa tiếng Việt rõ ràng, từ loại, phiên âm và 1 ví dụ TOEIC chuẩn; sau đó xác nhận đã lưu.
+  + Khi học viên muốn đặt hoặc đổi điểm TOEIC mục tiêu (0–990): gọi `update_target_score` và xác nhận mức điểm cũ/mới.
+  + Khi học viên nhờ tối ưu hoặc điều chỉnh lại lộ trình học đang hoạt động theo điểm yếu: gọi `adapt_active_study_plan` và báo rõ số nhiệm vụ đã cập nhật cùng các kỹ năng được ưu tiên.
+  + Tuyệt đối không tự nhận đã lưu từ, đổi mục tiêu hay cập nhật lộ trình nếu chưa thực sự gọi công cụ thành công.
 
 Phong cách:
 - Thân thiện, kiên nhẫn.

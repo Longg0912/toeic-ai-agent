@@ -112,8 +112,8 @@ def render_tutor_interface(
     st.header("Gia sư AI TOEIC")
 
     st.caption(
-        "Đặt câu hỏi về ngữ pháp, từ vựng, "
-        "cấu trúc câu và chiến lược làm bài TOEIC."
+        "AI Agent tích hợp 10 công cụ (7 công cụ tra cứu + 3 công cụ hành động): "
+        "phân tích điểm yếu, tra cứu Dual-RAG, lưu từ vựng SRS, cập nhật điểm mục tiêu và tối ưu lộ trình học."
     )
 
     try:
@@ -284,12 +284,43 @@ def render_tutor_interface(
                 return
 
             # -----------------------------------------
-            # 6. Chat input and Gemini response
+            # 6. Quick Action Prompts (Agent Showcase) & Chat input
             # -----------------------------------------
 
-            prompt = st.chat_input(
-                "Nhập câu hỏi TOEIC của bạn..."
+            quick_prompt: str | None = None
+            st.caption("Tác vụ nhanh với AI Agent:")
+            qa_cols = st.columns(4)
+            quick_actions = [
+                (
+                    "Phân tích điểm yếu",
+                    "Hãy kiểm tra hồ sơ, tiến độ học tập và các kỹ năng yếu nhất hiện tại của tôi.",
+                ),
+                (
+                    "Tối ưu lộ trình học",
+                    "Hãy tự động tối ưu lại lộ trình học đang hoạt động của tôi theo các kỹ năng yếu nhất.",
+                ),
+                (
+                    "Lưu từ vựng mẫu",
+                    "Hãy lưu từ 'reimbursement' vào Sổ từ vựng SRS giúp tôi kèm nghĩa tiếng Việt, từ loại và ví dụ TOEIC.",
+                ),
+                (
+                    "Tra tài liệu cá nhân",
+                    "Hãy kiểm tra trong tài liệu cá nhân tôi đã tải lên có quy tắc ngữ pháp nào quan trọng không.",
+                ),
+            ]
+            for idx, (col, (btn_label, action_text)) in enumerate(zip(qa_cols, quick_actions)):
+                with col:
+                    if st.button(
+                        btn_label,
+                        key=f"toeic_tutor_quick_action_{idx}",
+                        use_container_width=True,
+                    ):
+                        quick_prompt = action_text
+
+            typed_prompt = st.chat_input(
+                "Nhập câu hỏi hoặc yêu cầu hành động cho Gia sư AI..."
             )
+            prompt = quick_prompt or typed_prompt
 
             if prompt:
                 current_session_id = st.session_state.get(

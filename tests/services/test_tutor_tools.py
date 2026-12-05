@@ -167,6 +167,9 @@ def test_registry_contains_initial_tools() -> None:
         "recommend_questions",
         "retrieve_global_knowledge",
         "retrieve_personal_documents",
+        "add_vocab_card",
+        "update_target_score",
+        "adapt_active_study_plan",
     }
 
 

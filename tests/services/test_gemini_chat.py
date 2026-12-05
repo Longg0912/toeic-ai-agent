@@ -222,7 +222,7 @@ def test_chat_handles_gemini_failure(
             }
         ])
 def test_build_gemini_tool_contains_all_registered_tools() -> None:
-    """Gemini declarations contain all seven registered tools."""
+    """Gemini declarations contain all ten registered tools."""
 
     from backend.app.services.tutor_tools import (
         TUTOR_TOOL_REGISTRY,
@@ -242,7 +242,7 @@ def test_build_gemini_tool_contains_all_registered_tools() -> None:
 
     assert declared_names == registered_names
 
-    assert len(declared_names) == 7
+    assert len(declared_names) == 10
 
 
 def test_gemini_tool_declarations_exclude_student_id() -> None:

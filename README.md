@@ -17,7 +17,7 @@ Hệ thống áp dụng phân quyền theo vai trò (**RBAC**), tách biệt ho�
 | Frontend UI | Streamlit |
 | Cơ sở dữ liệu | SQLite + SQLAlchemy 2.x + Alembic |
 | Bảo mật & Xác thực | JWT Bearer Token, Argon2id (`pwdlib`), SMTP Gmail (App Password) |
-| AI Tutor & Sinh đề | Google Gemini API (`google-genai`) + Tool Registry (7 tools) |
+| AI Tutor & Sinh đề | Google Gemini API (`google-genai`) + Tool Registry (10 tools: 7 Read + 3 Action) |
 | Xử lý tài liệu & RAG | `pypdf`, `python-docx`, ChromaDB, Sentence Transformers, Personal RAG Search |
 | Kiểm thử tự động | Pytest (`tests/api`, `tests/services`, `tests/frontend`) |
 
@@ -38,10 +38,9 @@ Hệ thống áp dụng phân quyền theo vai trò (**RBAC**), tách biệt ho�
 * **Sổ tay lỗi sai (Mistake Notebook & Mistake Drill):** Tự động gom các câu từng làm sai theo Part và kỹ năng yếu, cho phép tạo nhanh bài ôn tập lỗi sai và tự đánh dấu *Đã khắc phục* khi trả lời đúng.
 * **Sổ từ vựng & Flashcards (Vocabulary SRS — SM-2):** Lưu từ/cụm từ TOEIC, quản lý danh sách và ôn tập theo thuật toán lặp lại ngắt quãng SM-2 (4 mức *Quên / Khó / Tốt / Dễ*).
 * **Tài liệu cá nhân (Personal RAG):** Tải lên ghi chú học tập (**PDF, DOCX, TXT, MD, HTML** tối đa 10 MB), tự động trích xuất/chia đoạn, tra cứu nhanh và kết nối trực tiếp với Gia sư AI.
-* **Gia sư AI (Multi-turn AI Tutor):** Hội thoại nhiều lượt có lưu lịch sử và tích hợp **7 công cụ**:
-  * `get_student_profile`, `get_learning_progress`, `get_weak_skills`
-  * `search_question`, `recommend_questions`
-  * `retrieve_global_knowledge`, `retrieve_personal_documents`
+* **Gia sư AI (Multi-turn AI Tutor Agent):** Hội thoại nhiều lượt có lưu lịch sử và tích hợp **10 công cụ (7 Read + 3 Action Tools)**:
+  * *Tra cứu & Đọc (Read Tools):* `get_student_profile`, `get_learning_progress`, `get_weak_skills`, `search_question`, `recommend_questions`, `retrieve_global_knowledge`, `retrieve_personal_documents`
+  * *Hành động trực tiếp (Action Tools):* `add_vocab_card` (lưu từ vựng SRS), `update_target_score` (cập nhật điểm mục tiêu), `adapt_active_study_plan` (tự động tối ưu lộ trình học)
 
 ### 3.3. Không gian Quản trị viên (Admin Workspace)
 * **Tổng quan hệ thống:** Thống kê tổng tài khoản, bài thi đã nộp, số lượng câu hỏi theo Part 5–6–7 và trạng thái kiểm duyệt.
