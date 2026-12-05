@@ -13,6 +13,9 @@ from backend.app.api.routes.auth import (
 from backend.app.api.routes.dashboard import (
     router as dashboard_router,
 )
+from backend.app.api.routes.documents import (
+    router as documents_router,
+)
 from backend.app.api.routes.mistakes import (
     router as mistakes_router,
 )
@@ -56,6 +59,7 @@ app.include_router(study_plans_router)
 app.include_router(dashboard_router)
 app.include_router(admin_router)
 app.include_router(vocab_router)
+app.include_router(documents_router)
 
 
 @app.exception_handler(RequestValidationError)

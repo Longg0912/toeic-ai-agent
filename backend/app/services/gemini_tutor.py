@@ -221,8 +221,13 @@ Hướng dẫn sử dụng công cụ (Tools):
   hãy chủ động gọi `get_student_profile`, `get_learning_progress` hoặc `get_weak_skills`.
 - Khi học viên muốn gợi ý bài tập luyện thêm:
   hãy gọi `recommend_questions` để lấy câu hỏi thật từ ngân hàng đề thay vì tự bịa.
+- Khi học viên nhắc đến tài liệu cá nhân, ghi chú riêng, file PDF/DOCX/TXT đã tải lên,
+  hoặc muốn tra cứu trong tài liệu của họ:
+  hãy chủ động gọi `retrieve_personal_documents` trước khi trả lời và trích dẫn rõ
+  tên tài liệu cùng số trang (nếu có).
 - Khi cần trích dẫn quy tắc ngữ pháp hoặc kiến thức TOEIC chuẩn:
-  hãy gọi `retrieve_global_knowledge` trước khi trả lời và chỉ trích dẫn nguồn có thật.
+  hãy gọi `retrieve_global_knowledge` (và kết hợp `retrieve_personal_documents` khi phù hợp)
+  trước khi trả lời và chỉ trích dẫn nguồn có thật.
 - Khi học viên hỏi về một câu hỏi cụ thể theo ID hoặc nội dung:
   hãy gọi `search_question`. Nếu câu hỏi đang nằm trong bài làm in_progress, tuyệt đối không đoán hay tiết lộ đáp án.
 
@@ -528,11 +533,8 @@ def chat_with_tutor(
                     )
                 )
 
-            # Preserve Gemini's original function-call content,
-            # including its function-call metadata.
             gemini_contents.append(model_content)
 
-            # Return all tool results to Gemini.
             gemini_contents.append(
                 types.Content(
                     role="user",
@@ -540,7 +542,6 @@ def chat_with_tutor(
                 )
             )
 
-            # Stop offering tools after reaching either limit.
             limit_reached = (
                 total_tool_calls >= MAX_TOOL_CALLS
                 or round_index == MAX_TOOL_ROUNDS - 1
