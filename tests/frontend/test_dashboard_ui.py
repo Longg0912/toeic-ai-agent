@@ -250,7 +250,7 @@ def test_anonymous_user_sees_login_required_message(
     )
 
     assert not any(
-        element.value == "📊 Dashboard học tập"
+        element.value == "Dashboard học tập"
         for element in app.header
     )
 

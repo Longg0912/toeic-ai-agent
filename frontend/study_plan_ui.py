@@ -603,7 +603,7 @@ def render_study_plan_interface(
 ) -> None:
     """Render the authenticated student's study planner."""
 
-    st.header("🗓️ Study Planner")
+    st.header("Lộ trình học tập")
 
     token = get_active_token(st.session_state)
 

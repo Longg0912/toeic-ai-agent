@@ -348,7 +348,7 @@ def render_dashboard_interface(
         )
         return
 
-    st.header("📊 Dashboard học tập")
+    st.header("Dashboard học tập")
 
     st.caption(
         "Theo dõi tiến độ, hiệu suất và các kỹ năng TOEIC "
@@ -374,7 +374,7 @@ def render_dashboard_interface(
     start_date = today - timedelta(days=days_count - 1)
 
     if st.button(
-        "🔄 Làm mới Dashboard",
+        "Làm mới Dashboard",
         key="toeic_dashboard_refresh",
         use_container_width=True,
     ):

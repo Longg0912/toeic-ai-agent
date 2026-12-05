@@ -1,277 +1,132 @@
-# TOEIC Tutor Agent
+# TOEIC AI Tutor Agent
 
-**Đề tài:** Xây dựng AI Agent gia sư cá nhân hóa hỗ trợ học và luyện thi TOEIC.
+**Đề tài:** Xây dựng hệ thống AI Agent gia sư cá nhân hóa hỗ trợ học và luyện thi TOEIC Reading.
 
 ## 1. Giới thiệu
 
-TOEIC Tutor Agent là hệ thống hỗ trợ người học luyện thi TOEIC Reading, theo dõi năng lực và nhận hướng dẫn học tập cá nhân hóa từ AI Tutor Agent.
+TOEIC AI Tutor Agent là ứng dụng web full-stack kết hợp ngân hàng câu hỏi TOEIC Reading (Part 5–7), lộ trình học thích ứng, sổ tay lỗi sai, sổ từ vựng lặp lại ngắt quãng (SM-2), kho tài liệu cá nhân (Personal RAG) và Gia sư AI tích hợp Function Calling (Google Gemini).
 
-Dự án hướng tới việc kết hợp ngân hàng câu hỏi, mô hình hóa năng lực người học, hệ thống gợi ý học tập thích ứng và truy xuất tài liệu (RAG).
+Hệ thống áp dụng phân quyền theo vai trò (**RBAC**), tách biệt hoàn toàn không gian học tập của **Học viên (`student`)** và không gian quản trị của **Quản trị viên (`admin`)**.
 
 ## 2. Công nghệ sử dụng
 
 | Thành phần | Công nghệ |
 |---|---|
 | Ngôn ngữ | Python 3.12 |
-| Backend | FastAPI |
-| Frontend | Streamlit |
-| Database | SQLite |
-| ORM | SQLAlchemy 2.x |
-| Database migration | Alembic |
-| AI Tutor | Google Gemini API (`google-genai`) |
-| RAG Vector Database | ChromaDB |
-| Embedding | Sentence Transformers |
-| Testing | Pytest |
+| Backend API | FastAPI, Uvicorn, Pydantic v2 |
+| Frontend UI | Streamlit |
+| Cơ sở dữ liệu | SQLite + SQLAlchemy 2.x + Alembic |
+| Bảo mật & Xác thực | JWT Bearer Token, Argon2id (`pwdlib`), SMTP Gmail (App Password) |
+| AI Tutor & Sinh đề | Google Gemini API (`google-genai`) + Tool Registry (7 tools) |
+| Xử lý tài liệu & RAG | `pypdf`, `python-docx`, ChromaDB, Sentence Transformers, Personal RAG Search |
+| Kiểm thử tự động | Pytest (`tests/api`, `tests/services`, `tests/frontend`) |
 
-## 3. Kiến trúc tổng quan
+## 3. Tính năng chính
 
-Frontend Streamlit giao tiếp với Backend FastAPI thông qua API.
+### 3.1. Xác thực & Phân quyền (Auth + RBAC)
+* Đăng ký, đăng nhập và duy trì phiên đăng nhập an toàn bằng JWT + Cookie mã hóa.
+* **Quên mật khẩu qua Email (SMTP + SQLite):** Gửi mã xác nhận 6 chữ số có thời hạn 15 phút lưu bền vững trong SQLite (`password_reset_codes`).
+* Phân tách hoàn toàn giao diện và quyền truy cập giữa `student` và `admin`.
 
-Backend đảm nhiệm:
+### 3.2. Không gian Học viên (Student Workspace)
+* **Tổng quan (Dashboard):** Thống kê điểm mục tiêu, độ chính xác, thời gian luyện tập, biểu đồ hoạt động theo ngày và phân tích nhóm kỹ năng yếu.
+* **Lộ trình học (Adaptive Study Planner):** Tạo kế hoạch theo mục tiêu điểm & thời gian mỗi ngày, tự động cập nhật nhiệm vụ theo kỹ năng yếu và làm bài trực tiếp từ từng nhiệm vụ.
+* **Luyện thi TOEIC (Part 5–7 & Full Test 100 câu / 75 phút):**
+  * Giao diện chia đôi màn hình cho đoạn văn Part 6–7 (đoạn đơn, đôi, ba).
+  * Tự động chấm điểm theo đáp án chuẩn trong database.
+  * Hỗ trợ **bôi đen văn bản sau khi nộp bài** để hỏi Gia sư AI theo đúng ngữ cảnh câu hỏi mà không lo lộ đáp án khi đang làm bài.
+* **Sổ tay lỗi sai (Mistake Notebook & Mistake Drill):** Tự động gom các câu từng làm sai theo Part và kỹ năng yếu, cho phép tạo nhanh bài ôn tập lỗi sai và tự đánh dấu *Đã khắc phục* khi trả lời đúng.
+* **Sổ từ vựng & Flashcards (Vocabulary SRS — SM-2):** Lưu từ/cụm từ TOEIC, quản lý danh sách và ôn tập theo thuật toán lặp lại ngắt quãng SM-2 (4 mức *Quên / Khó / Tốt / Dễ*).
+* **Tài liệu cá nhân (Personal RAG):** Tải lên ghi chú học tập (**PDF, DOCX, TXT, MD, HTML** tối đa 10 MB), tự động trích xuất/chia đoạn, tra cứu nhanh và kết nối trực tiếp với Gia sư AI.
+* **Gia sư AI (Multi-turn AI Tutor):** Hội thoại nhiều lượt có lưu lịch sử và tích hợp **7 công cụ**:
+  * `get_student_profile`, `get_learning_progress`, `get_weak_skills`
+  * `search_question`, `recommend_questions`
+  * `retrieve_global_knowledge`, `retrieve_personal_documents`
 
-- Authentication và Authorization.
-- Quản lý người dùng và hồ sơ học viên.
-- Quản lý ngân hàng câu hỏi TOEIC.
-- Quản lý phiên luyện tập và kết quả làm bài.
-- Chấm điểm dựa trên answer key.
-- Theo dõi năng lực và tiến độ học tập.
-- Lập kế hoạch học tập thích ứng.
-- Điều phối AI Tutor Agent.
-- Quản lý tài liệu và truy xuất tri thức bằng RAG.
+### 3.3. Không gian Quản trị viên (Admin Workspace)
+* **Tổng quan hệ thống:** Thống kê tổng tài khoản, bài thi đã nộp, số lượng câu hỏi theo Part 5–6–7 và trạng thái kiểm duyệt.
+* **Quản lý câu hỏi:** Tìm kiếm, thêm câu hỏi mới, chỉnh sửa nội dung/đáp án/giải thích, duyệt câu hỏi do AI sinh (`approved` / `pending_review` / `rejected`) và xóa câu hỏi chưa sử dụng.
+* **Quản lý người dùng:** Tạo tài khoản mới, phân quyền (`student` / `admin`), khóa/mở khóa tài khoản (chặn tự khóa chính mình) và đặt lại mật khẩu trực tiếp.
 
-Gemini được sử dụng cho chức năng AI Tutor và các tác vụ hỗ trợ học tập. LLM không quyết định đáp án chấm điểm chính thức; kết quả chấm điểm dựa trên answer key do hệ thống quản lý.
-
-## 4. Chức năng và phạm vi
-
-### 4.1. Authentication và Authorization
-
-- Đăng ký và đăng nhập.
-- Xác thực bằng JWT Bearer Token.
-- Quản lý phiên đăng nhập trên Streamlit.
-- Role-based access control.
-- Kiểm tra quyền sở hữu tài nguyên.
-
-### 4.2. TOEIC Practice
-
-Phạm vi sản phẩm Reading mục tiêu:
-
-- Reading Practice Mode: luyện từng Part.
-- Full Test Mode: bài thi Reading Part 5–7, gồm 100 câu trong 75 phút.
-- Chấm điểm dựa trên answer key.
-- Theo dõi kết quả luyện tập.
-
-Nguồn nội dung dự kiến kết hợp:
-- Question Bank hiện có.
-- Nội dung do người dùng hoặc nhóm dự án biên soạn.
-- Câu hỏi và bài đọc do AI tạo, cần được kiểm duyệt trước khi đưa vào ngân hàng đề chính thức.
-
-### 4.3. AI Tutor Agent
-
-- Hỏi đáp kiến thức TOEIC.
-- Sử dụng Gemini API và function calling.
-- Hỗ trợ truy xuất tài liệu qua RAG.
-- Hỗ trợ giải thích nội dung câu hỏi và bài đọc.
-- Hỗ trợ chọn văn bản trong bài luyện tập rồi gửi ngữ cảnh cho AI giải thích.
-
-### 4.4. Student Modeling và Adaptive Recommendation
-
-Theo dõi năng lực người học và sử dụng thông tin học tập để hỗ trợ đề xuất nội dung ôn tập phù hợp.
-
-### 4.5. Dashboard và Study Plan
-
-- Dashboard theo dõi tiến độ học tập.
-- Hiển thị hiệu suất và kỹ năng.
-- Quản lý kế hoạch học tập.
-- Hỗ trợ các thao tác quản lý vòng đời Study Plan.
-
-**Giới hạn hiện tại:** Study Plan đã có phần quản lý kế hoạch, nhưng luồng thực hiện bài tập trực tiếp từ từng nhiệm vụ trong kế hoạch vẫn cần tiếp tục phát triển.
-
-## 5. Cấu trúc thư mục
+## 4. Cấu trúc thư mục
 
 ```text
 toeic-ai-agent/
 ├── backend/
-│   ├── alembic/
+│   ├── alembic/             # Migration cơ sở dữ liệu
 │   └── app/
-├── frontend/
-├── tests/
-├── scripts/
-├── data/
-├── docs/
-├── experiments/
+│       ├── api/routes/      # Auth, Quiz, Mistakes, Vocab, Documents, StudyPlans, Dashboard, Tutor, Admin
+│       ├── db/models/       # SQLAlchemy ORM models
+│       ├── schemas/         # Pydantic schemas
+│       ├── security/        # JWT & Argon2id password hashing
+│       └── services/        # Business logic, Gemini Tutor, RAG, SMTP, SRS
+├── frontend/                # Giao diện Streamlit tối giản (Student & Admin Workspaces)
+├── tests/                   # Bộ kiểm thử tự động (API, Services, Frontend)
+├── scripts/                 # Tiện ích khởi tạo / bảo trì
+├── data/                    # SQLite database, ChromaDB và tài liệu cá nhân (bỏ qua trong Git)
 ├── .env.example
-├── .gitignore
 ├── requirements.txt
 └── README.md
 ```
 
-## 6. Cài đặt trên Windows
+## 5. Cài đặt & Cấu hình (Windows / PowerShell)
 
-### Yêu cầu
-
-- Python 3.12
-- Git
-- Visual Studio Code
-- PowerShell
-
-Mở PowerShell tại thư mục dự án:
+### 5.1. Tạo môi trường ảo và cài thư viện
 
 ```powershell
-cd D:\toeic-ai-agent
-```
-
-### Tạo môi trường ảo
-
-```powershell
+cd D:	oeic-ai-agent
 py -3.12 -m venv .venv
-```
-
-### Kích hoạt môi trường ảo
-
-```powershell
 .\.venv\Scripts\Activate.ps1
-```
-
-### Cài đặt dependencies
-
-```powershell
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-### Kiểm tra dependencies
+### 5.2. Cấu hình tệp `.env`
+
+Sao chép `.env.example` thành `.env` và điền thông tin thật của bạn:
 
 ```powershell
-python -m pip check
+Copy-Item .env.example .env
 ```
 
-## 7. Cấu hình môi trường
+Các biến quan trọng trong `.env`:
+* `JWT_SECRET_KEY`: Chuỗi bí mật ký JWT (tối thiểu 32 ký tự ngẫu nhiên).
+* `TOEIC_COOKIE_PASSWORD`: Chuỗi bí mật mã hóa cookie phiên Streamlit.
+* `GEMINI_API_KEY` & `GEMINI_MODEL`: API key Google Gemini (mặc định `gemini-2.5-flash`).
+* `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`: Cấu hình Gmail App Password (16 ký tự viết liền) để gửi mã đặt lại mật khẩu cho người dùng.
 
-Tạo file `.env` dựa trên `.env.example`.
+> **Lưu ý bảo mật:** Không commit tệp `.env`, API key, mật khẩu SMTP hay dữ liệu cá nhân trong thư mục `data/` lên Git.
 
-Điền các biến môi trường cần thiết theo cấu hình của dự án, bao gồm Gemini API key và các thông tin bảo mật khác.
+## 6. Khởi chạy ứng dụng
 
-Không đưa các thông tin sau lên Git:
+Mở **2 cửa sổ PowerShell** tại `D:	oeic-ai-agent` (đã kích hoạt `.venv`):
 
-- API keys và secrets.
-- File `.env`.
-- Database SQLite và dữ liệu cá nhân.
-- Các file chứa thông tin nhạy cảm.
-
-## 8. Chạy ứng dụng
-
-Dự án sử dụng hai thành phần chính:
-
-- Backend: FastAPI.
-- Frontend: Streamlit.
-
-Cần mở hai terminal PowerShell riêng biệt để chạy đồng thời.
-
-### 8.1. Khởi chạy Backend FastAPI
-
-Mở PowerShell tại thư mục gốc dự án:
-
-```powershell
-cd D:\toeic-ai-agent
-```
-
-Kích hoạt môi trường ảo nếu chưa kích hoạt:
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
-
-Khởi chạy Backend:
-
+**Terminal 1 — Backend FastAPI (cổng `8765`):**
 ```powershell
 python -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8765
 ```
+* Swagger API Docs: `http://127.0.0.1:8765/docs`
+* Health Check: `http://127.0.0.1:8765/health`
 
-Backend API:
-
-```text
-http://127.0.0.1:8765
+**Terminal 2 — Frontend Streamlit (cổng `8502`):**
+```powershell
+python -m streamlit run frontend/app.py --server.port 8502
 ```
+* Ứng dụng web: `http://localhost:8502`
 
-Swagger UI:
+### Tạo tài khoản Quản trị viên (Admin)
 
-```text
-http://127.0.0.1:8765/docs
-```
-
-Kiểm tra trạng thái Backend:
-
-```text
-http://127.0.0.1:8765/health
-```
-
-Kết quả mong đợi:
-
-```json
-{
-  "status": "ok"
-}
-```
-
-### 8.2. Khởi chạy Streamlit Frontend
-
-Mở terminal PowerShell thứ hai tại thư mục gốc dự án.
-
-Kích hoạt môi trường ảo:
+Chạy lệnh sau để tạo (hoặc cập nhật) tài khoản quản trị mặc định:
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
+python -c "from backend.app.db.session import SessionLocal; from backend.app.db.models import User; from backend.app.security.password import hash_password; db=SessionLocal(); email='admin@admin.com'; u=db.query(User).filter(User.email==email).first(); u = u or User(email=email, password_hash=hash_password('Admin@123456'), role='admin', is_active=True); u.role='admin'; u.is_active=True; u.password_hash=hash_password('Admin@123456'); db.add(u); db.commit(); print('Admin ready:', u.email); db.close()"
 ```
 
-Khởi chạy Frontend:
+## 7. Kiểm thử tự động
+
+Chạy toàn bộ bộ kiểm thử bằng `pytest`:
 
 ```powershell
-python -m streamlit run frontend\app.py --server.port 8502
+python -m pytest --basetemp=D:	oeic-ai-agent\.pytest_tmp -q
+Remove-Item -Path .\.pytest_tmp -Recurse -Force -ErrorAction SilentlyContinue
 ```
-
-Frontend:
-
-```text
-http://127.0.0.1:8502
-```
-
-### 8.3. Lưu ý
-
-- Khởi chạy Backend trước Frontend.
-- Giữ cả hai terminal hoạt động trong quá trình sử dụng ứng dụng.
-- Backend và Frontend cần sử dụng cùng cấu hình API URL.
-- Cổng Backend `8765` và Frontend `8502` trong hướng dẫn này được chỉ định bởi các lệnh khởi chạy.
-
-## 9. Kiểm thử
-
-Chạy toàn bộ test suite:
-
-```powershell
-python -m pytest
-```
-
-Chạy một nhóm test cụ thể:
-
-```powershell
-python -m pytest tests\frontend -v
-```
-
-Kết quả kiểm thử phải được cập nhật dựa trên lần chạy thực tế; không sử dụng kết quả lịch sử để khẳng định trạng thái test hiện tại.
-
-## 10. Tài liệu dự án
-
-Các tài liệu liên quan:
-
-- `docs/PROJECT_PROGRESS.md`: tiến độ triển khai.
-- `docs/DATABASE_SCHEMA.md`: thiết kế cơ sở dữ liệu.
-
-## 11. Định hướng phát triển tiếp theo
-
-- Hoàn thiện luồng thực hành bài tập trực tiếp từ Study Plan.
-- Phát triển chức năng ôn tập câu trả lời sai.
-- Phát triển ôn từ vựng theo chủ đề và word families.
-- Cân nhắc flashcards cho việc ghi nhớ từ vựng.
-- Hoàn thiện Reading Practice và Full Test Mode.
-- Tiếp tục đánh giá chất lượng câu hỏi và nội dung do AI tạo.
-
----

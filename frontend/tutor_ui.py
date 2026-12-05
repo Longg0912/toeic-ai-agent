@@ -84,7 +84,7 @@ def _session_label(
     labels: dict[int, str],
 ) -> str:
     if session_id is None:
-        return "＋ Hội thoại mới"
+        return "Hội thoại mới"
 
     return labels.get(
         session_id,
@@ -109,7 +109,7 @@ def render_tutor_interface(
 
     _sync_user_state(token)
 
-    st.header("🤖 Gia sư AI TOEIC")
+    st.header("Gia sư AI TOEIC")
 
     st.caption(
         "Đặt câu hỏi về ngữ pháp, từ vựng, "
@@ -160,7 +160,7 @@ def render_tutor_interface(
                 st.subheader("Lịch sử hội thoại")
 
                 if st.button(
-                    "＋ Cuộc trò chuyện mới",
+                    "Cuộc trò chuyện mới",
                     key="toeic_tutor_new_chat",
                     use_container_width=True,
                 ):

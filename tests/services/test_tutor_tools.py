@@ -166,6 +166,7 @@ def test_registry_contains_initial_tools() -> None:
         "search_question",
         "recommend_questions",
         "retrieve_global_knowledge",
+        "retrieve_personal_documents",
     }
 
 

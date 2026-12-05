@@ -283,7 +283,7 @@ def test_authenticated_user_sees_plan_list_and_detail(
         for element in app.subheader
     ]
 
-    assert "🗓️ Study Planner" in headers
+    assert "Lộ trình học tập" in headers
     assert "Tạo kế hoạch học tập" in subheaders
     assert "Danh sách kế hoạch" in subheaders
     assert "Chi tiết kế hoạch" in subheaders

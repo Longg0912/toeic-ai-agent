@@ -158,7 +158,7 @@ def _render_create_form(api_base_url: str, token: str) -> None:
     )
 
     if st.button(
-        "🎯 Bắt đầu Full Test Reading (100 câu)",
+        "Bắt đầu Full Test Reading (100 câu)",
         key="toeic_start_full_reading_test",
         use_container_width=True,
     ):
@@ -270,7 +270,7 @@ def _render_selection_tutor(
         st.session_state[SELECTION_CHATS_KEY] = chats
 
     with st.container(border=True):
-        st.markdown("**🤖 Hỏi AI về nội dung được chọn**")
+        st.markdown("**Hỏi AI về nội dung được chọn**")
         st.caption(f'Đang giải thích: “{context["selected_text"]}”')
 
         for message in thread.get("messages", []):
@@ -436,12 +436,12 @@ def _render_timer_banner(quiz: dict[str, Any], total_items: int) -> None:
         rem_min, rem_sec = divmod(remaining_seconds, 60)
         if remaining_seconds > 0:
             st.info(
-                f"⏱️ Chế độ Full Test Reading (75 phút) · "
+                f"Chế độ Full Test Reading (75 phút) · "
                 f"Thời gian còn lại: **{rem_min:02d}:{rem_sec:02d}**"
             )
         else:
             st.warning(
-                "⏰ Đã hết thời gian tiêu chuẩn 75 phút. "
+                "Đã hết thời gian tiêu chuẩn 75 phút. "
                 "Bạn vẫn có thể nộp bài để xem kết quả."
             )
     except ValueError:
@@ -488,7 +488,7 @@ def _render_active_quiz(
                 else f"Câu {first_pos}"
             )
             with st.container(border=True):
-                st.markdown(f"#### 📖 {range_label}")
+                st.markdown(f"#### {range_label}")
                 col_passage, col_questions = st.columns([1.15, 1])
 
                 with col_passage:
@@ -590,7 +590,7 @@ def _render_review_items(
                 or f"Part {passage.get('part', '')}"
             )
             with st.expander(
-                f"📖 Đoạn văn ({passage_label})",
+                f"Đoạn văn ({passage_label})",
                 expanded=False,
             ):
                 _render_passage_box(passage)
@@ -720,8 +720,8 @@ def _render_review_items(
             if submitted and explanation:
                 if re.search(r"[\u4e00-\u9fff]", explanation):
                     st.caption(
-                        "💡 Giải thích gốc chưa có bản tiếng Việt. "
-                        "Nhấn '🤖 Giải thích bằng Gemini' bên dưới để xem lời giải tiếng Việt chi tiết."
+                        "Giải thích gốc chưa có bản tiếng Việt. "
+                        "Nhấn 'Giải thích bằng Gemini' bên dưới để xem lời giải tiếng Việt chi tiết."
                     )
                 else:
                     st.markdown("**Giải thích:**")
@@ -754,7 +754,7 @@ def _render_review_items(
 
             if tutor_result is None:
                 if st.button(
-                    "🤖 Giải thích bằng Gemini",
+                    "Giải thích bằng Gemini",
                     key=(
                         f"toeic_tutor_{view_context}_"
                         f"{session_id}_{question_id}"
@@ -781,7 +781,7 @@ def _render_review_items(
 
             else:
                 with st.expander(
-                    "🤖 Gia sư Gemini giải thích",
+                    "Gia sư Gemini giải thích",
                     expanded=True,
                 ):
                     tutor_correct_key = tutor_result["correct_option_key"]
@@ -1002,7 +1002,7 @@ def render_quiz_interface(api_base_url: str) -> None:
         )
         return
 
-    st.header("📝 Luyện thi TOEIC Reading (Part 5–7)")
+    st.header("Luyện thi TOEIC Reading (Part 5–7)")
 
     practice_tab, history_tab = st.tabs(
         ["Luyện tập", "Lịch sử bài làm"]
