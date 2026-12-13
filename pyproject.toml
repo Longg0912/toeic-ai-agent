@@ -1,0 +1,30 @@
+[project]
+name = "toeic-ai-agent"
+version = "1.0.0"
+description = "Personalized TOEIC Reading AI Tutor Agent with FastAPI, Streamlit, Gemini Function Calling, and Dual-RAG."
+readme = "README.md"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+exclude = [
+    ".venv",
+    ".git",
+    "backend/alembic/versions",
+    "data",
+    "experiments",
+]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82", "F401"]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]
+"tests/**" = ["F401"]

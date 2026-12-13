@@ -1,0 +1,40 @@
+name: CI — Lint & Automated Tests
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install fast CI dependencies
+        run: |
+          python -m pip install --upgrade pip
+          grep -vE '^(sentence-transformers|chromadb)' requirements.txt > requirements-ci.txt
+          pip install -r requirements-ci.txt ruff
+
+      - name: Run Ruff static analysis on refactored & security-hardened modules
+        run: |
+          ruff check backend/app/services/tutor_tools backend/app/security/rate_limit.py backend/app/services/student_model.py backend/app/services/toeic_scoring.py backend/app/services/password_reset.py backend/app/services/agent_actions_store.py backend/app/services/proactive_agent_service.py scripts/create_admin.py
+
+      - name: Run automated test suite (environment-independent, no GEMINI_API_KEY)
+        env:
+          JWT_SECRET_KEY: ci-test-jwt-secret-key-at-least-32-chars-long
+          TOEIC_COOKIE_PASSWORD: ci-test-cookie-password-secret
+          RATE_LIMIT_ENABLED: "false"
+        run: |
+          python -m pytest --ignore=tests/integration -q

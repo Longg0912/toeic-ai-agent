@@ -1,0 +1,35 @@
+# Git & IDE
+.git
+.gitignore
+.vscode
+.idea
+*.swp
+.DS_Store
+Thumbs.db
+
+# Virtual environments & caches
+.venv
+venv
+env
+__pycache__
+*.py[cod]
+.pytest_cache
+.pytest_tmp
+.ruff_cache
+.mypy_cache
+htmlcov
+.coverage
+
+# Local secrets, databases, tests, and docs
+.env
+.env.*
+data/*.sqlite3*
+data/*.db*
+data/chroma
+data/personal_documents
+tests
+docs
+experiments
+*.zip
+*.txt
+!requirements*.txt
