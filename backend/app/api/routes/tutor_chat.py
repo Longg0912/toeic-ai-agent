@@ -25,6 +25,7 @@ from backend.app.schemas.tutor import (
     TutorStreamChatRequest,
 )
 from backend.app.services.agent_actions_store import (
+    PendingActionExecutionError,
     PendingActionNotFoundError,
     PendingActionStateError,
     attach_pending_actions_to_session,
@@ -94,7 +95,7 @@ def send_chat_message(
 ) -> TutorChatResponse:
     """Send a message and save the user/assistant message pair."""
 
-    enforce_ai_rate_and_quota(current_user.id)
+    enforce_ai_rate_and_quota(current_user.id, db=db)
 
     chat_session: ChatSession | None = None
     history: list[ChatMessage] = []
@@ -235,10 +236,17 @@ def send_chat_message(
 
     db.commit()
 
-    # 8. Reload database-generated values.
+    # 8. Reload database-generated values and attach any HITL pending actions.
     db.refresh(chat_session)
     db.refresh(user_message)
     db.refresh(assistant_message)
+
+    attach_pending_actions_to_session(
+        db,
+        user_id=current_user.id,
+        action_ids=None,
+        chat_session_id=chat_session.id,
+    )
 
     return TutorChatResponse(
         chat_session_id=chat_session.id,
@@ -371,7 +379,7 @@ def stream_chat_message(
 ) -> StreamingResponse:
     """Stream SSE events: status, tool_call, pending_action, token, and done."""
 
-    enforce_ai_rate_and_quota(current_user.id)
+    enforce_ai_rate_and_quota(current_user.id, db=db)
 
     chat_session: ChatSession | None = None
     history: list[ChatMessage] = []
@@ -447,7 +455,7 @@ def stream_chat_message(
                 conversation,
                 db=db,
                 student_id=current_user.id,
-                require_action_confirmation=request_data.require_action_confirmation,
+                require_action_confirmation=True,
             ):
                 if event["type"] == "final":
                     final_content = event["content"]
@@ -577,6 +585,15 @@ def confirm_agent_action_endpoint(
     except PendingActionStateError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from None
+    except PendingActionExecutionError as exc:
+        raise HTTPException(
+            status_code=(
+                status.HTTP_422_UNPROCESSABLE_CONTENT
+                if exc.is_input_error
+                else status.HTTP_502_BAD_GATEWAY
+            ),
             detail=str(exc),
         ) from None
 

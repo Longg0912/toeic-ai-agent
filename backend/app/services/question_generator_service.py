@@ -204,12 +204,70 @@ def _call_gemini_for_part5(
     return validated
 
 
+VERIFICATION_SYSTEM_INSTRUCTION = """
+Bạn là giám khảo kiểm định đề thi TOEIC Reading Part 5.
+Nhiệm vụ: Giải độc lập câu hỏi Part 5 sau (không được biết đáp án tác giả chọn)
+và đánh giá xem câu hỏi có DUY NHẤT một đáp án đúng rõ ràng hay không.
+
+Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
+{
+  "selected_option_key": "A" | "B" | "C" | "D",
+  "is_unambiguous": true | false
+}
+"""
+
+
+def _verify_part5_item_with_gemini(item: dict[str, Any]) -> bool:
+    """Independently solve one generated Part 5 question and verify single unambiguous key."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    if not api_key:
+        return False
+
+    prompt = json.dumps(
+        {
+            "content": item["content"],
+            "options": item["options"],
+        },
+        ensure_ascii=False,
+    )
+
+    try:
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model=model,
+            contents=prompt,
+            config={
+                "system_instruction": VERIFICATION_SYSTEM_INSTRUCTION,
+                "temperature": 0.0,
+            },
+        )
+        raw = (response.text or "").strip()
+        if raw.startswith("```"):
+            raw = re.sub(r"^```(?:json)?\s*", "", raw)
+            raw = re.sub(r"\s*```$", "", raw)
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start == -1 or end == -1 or end <= start:
+            return False
+        parsed = json.loads(raw[start : end + 1])
+        if not isinstance(parsed, dict):
+            return False
+        solved_key = str(parsed.get("selected_option_key") or "").strip().upper()
+        is_unambiguous = parsed.get("is_unambiguous") is True
+        return is_unambiguous and solved_key == item["correct_option_key"]
+    except Exception:
+        logger.warning("Independent AI verification failed for generated Part 5 item.")
+        return False
+
+
 def generate_missing_part5_questions(
     db: Session,
     *,
     needed_count: int,
     skill_code: str | None = None,
     owner_user_id: int | None = None,
+    verify_with_ai: bool = False,
 ) -> list[Question]:
     """Generate and persist missing TOEIC Part 5 questions using Gemini.
 
@@ -258,6 +316,9 @@ def generate_missing_part5_questions(
     for item in generated_items:
         if len(created_questions) >= needed_count:
             break
+
+        if verify_with_ai and not _verify_part5_item_with_gemini(item):
+            continue
 
         c_hash = _question_hash(5, item["content"], item["options"])
         if c_hash in existing_hashes:

@@ -14,8 +14,11 @@ from sqlalchemy.orm import Session, selectinload
 
 from backend.app.api.auth_deps import get_current_user
 from backend.app.api.deps import get_db
-from backend.app.db.models import Question, QuestionOption, QuizSession, User
+from backend.app.db.models import Question, QuestionOption, QuizSession, Skill, User
 from backend.app.security.password import hash_password
+from backend.app.services.question_generator_service import (
+    generate_missing_part5_questions,
+)
 from backend.app.services.registration import find_user_by_email
 
 router = APIRouter(
@@ -620,3 +623,103 @@ def delete_admin_question(
         ) from None
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class AdminSkillPublic(BaseModel):
+    id: int
+    code: str
+    name: str
+    category: str
+
+
+class AdminSkillListResponse(BaseModel):
+    total: int
+    items: list[AdminSkillPublic]
+
+
+class AdminGenerateQuestionsRequest(BaseModel):
+    skill_code: str | None = Field(default=None, max_length=64)
+    count: int = Field(default=5, ge=1, le=10)
+    verify_with_ai: bool = Field(
+        default=True,
+        description="Run independent Gemini verification to keep only single-answer unambiguous items.",
+    )
+
+
+class AdminGenerateQuestionsResponse(BaseModel):
+    requested_count: int
+    created_count: int
+    review_status: Literal["pending_review"] = "pending_review"
+    items: list[AdminQuestionPublic]
+
+
+@router.get(
+    "/skills",
+    response_model=AdminSkillListResponse,
+    summary="List available TOEIC skills for Admin authoring and AI generation",
+)
+def list_admin_skills(
+    db: Annotated[Session, Depends(get_db)],
+    _admin: Annotated[User, Depends(require_admin)],
+) -> AdminSkillListResponse:
+    skills = db.scalars(select(Skill).order_by(Skill.category.asc(), Skill.code.asc())).all()
+    return AdminSkillListResponse(
+        total=len(skills),
+        items=[
+            AdminSkillPublic(
+                id=s.id,
+                code=s.code,
+                name=s.name,
+                category=s.category,
+            )
+            for s in skills
+        ],
+    )
+
+
+@router.post(
+    "/questions/generate",
+    response_model=AdminGenerateQuestionsResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate a batch of Part 5 AI questions into pending_review for Admin approval",
+)
+def generate_admin_questions(
+    payload: AdminGenerateQuestionsRequest,
+    db: Annotated[Session, Depends(get_db)],
+    _admin: Annotated[User, Depends(require_admin)],
+) -> AdminGenerateQuestionsResponse:
+    cleaned_skill = payload.skill_code.strip() if payload.skill_code and payload.skill_code.strip() else None
+    if cleaned_skill is not None:
+        exists = db.scalar(select(Skill.id).where(Skill.code == cleaned_skill))
+        if exists is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Không tìm thấy kỹ năng '{cleaned_skill}'.",
+            )
+
+    created = generate_missing_part5_questions(
+        db,
+        needed_count=payload.count,
+        skill_code=cleaned_skill,
+        verify_with_ai=payload.verify_with_ai,
+    )
+    db.commit()
+
+    created_ids = [q.id for q in created]
+    loaded: list[Question] = []
+    if created_ids:
+        loaded = list(
+            db.scalars(
+                select(Question)
+                .where(Question.id.in_(created_ids))
+                .options(selectinload(Question.options))
+                .order_by(Question.id.asc())
+            ).all()
+        )
+
+    return AdminGenerateQuestionsResponse(
+        requested_count=payload.count,
+        created_count=len(loaded),
+        review_status="pending_review",
+        items=[_serialize_question(q) for q in loaded],
+    )

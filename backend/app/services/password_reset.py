@@ -1,4 +1,4 @@
-"""Password reset business logic with hashed 6-digit OTP and brute-force lockout."""
+"""Password reset business logic with HMAC-SHA256 OTP, atomic lockout, and env-only secret."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import hmac
 import os
 import secrets
 import time
+from pathlib import Path
 
+from dotenv import load_dotenv
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -16,16 +18,32 @@ from backend.app.services.registration import find_user_by_email
 
 RESET_CODE_TTL_SECONDS = 15 * 60  # 15 minutes
 MAX_RESET_VERIFY_ATTEMPTS = 5
+MIN_HMAC_SECRET_LENGTH = 16
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+ENV_FILE = PROJECT_ROOT / ".env"
 
 
 class InvalidResetCodeError(Exception):
     """Raised when a password reset code is invalid, expired, or locked out."""
 
 
+class ResetConfigurationError(RuntimeError):
+    """Raised when no cryptographic secret is configured for OTP HMAC hashing."""
+
+
 def _otp_hmac_key() -> bytes:
-    secret = os.getenv("JWT_SECRET_KEY", "").strip()
-    if not secret:
-        secret = "toeic-ai-tutor-local-otp-hmac-key"
+    """Load HMAC key strictly from environment/.env without any hardcoded fallback."""
+    load_dotenv(dotenv_path=ENV_FILE, override=False)
+    secret = (
+        os.getenv("OTP_HMAC_SECRET", "").strip()
+        or os.getenv("JWT_SECRET_KEY", "").strip()
+    )
+    if len(secret) < MIN_HMAC_SECRET_LENGTH:
+        raise ResetConfigurationError(
+            "Password reset secret is not configured. "
+            "Set OTP_HMAC_SECRET or JWT_SECRET_KEY (min 16 characters)."
+        )
     return secret.encode("utf-8")
 
 
@@ -53,7 +71,6 @@ def _ensure_reset_table(session: Session) -> None:
     existing_cols = {str(row[1]) for row in cols_rows}
 
     if "code_hash" not in existing_cols:
-        # Seamless upgrade from older plaintext table schema: recreate cleanly
         session.execute(text("DROP TABLE password_reset_codes"))
         session.execute(
             text(
@@ -96,6 +113,9 @@ def create_password_reset_code(
     Returns the plaintext 6-digit code only to the email delivery layer;
     only the HMAC-SHA256 digest is stored in SQLite.
     """
+    # Validate cryptographic configuration up front regardless of email existence.
+    _otp_hmac_key()
+
     normalized_email = email.strip().lower()
     user = find_user_by_email(session, normalized_email)
 
@@ -137,14 +157,15 @@ def reset_user_password(
     new_password: str,
     now: float | None = None,
 ) -> None:
-    """Verify the hashed reset code (max 5 attempts) and update Argon2id password hash."""
+    """Verify the hashed reset code with atomic attempt lockout and update password."""
     normalized_email = email.strip().lower()
+    candidate_hash = hash_reset_code(normalized_email, reset_code)
     _ensure_reset_table(session)
 
     row = session.execute(
         text(
             """
-            SELECT code_hash, expires_at, failed_attempts
+            SELECT code_hash, expires_at
             FROM password_reset_codes
             WHERE email = :email
             """
@@ -163,48 +184,65 @@ def reset_user_password(
         raise InvalidResetCodeError("Mã xác nhận không hợp lệ hoặc đã hết hạn.")
 
     stored_hash = str(row[0]).strip()
-    failed_attempts = int(row[2] or 0)
-    candidate_hash = hash_reset_code(normalized_email, reset_code)
-
     if not hmac.compare_digest(stored_hash, candidate_hash):
-        next_attempts = failed_attempts + 1
-        if next_attempts >= MAX_RESET_VERIFY_ATTEMPTS:
-            session.execute(
-                text("DELETE FROM password_reset_codes WHERE email = :email"),
-                {"email": normalized_email},
-            )
-            session.commit()
-            raise InvalidResetCodeError(
-                "Mã xác nhận đã bị hủy do nhập sai quá 5 lần. Vui lòng yêu cầu mã mới."
-            )
-
+        # Atomic SQL increment + conditional purge prevents parallel race conditions
         session.execute(
             text(
                 """
                 UPDATE password_reset_codes
-                SET failed_attempts = :attempts
+                SET failed_attempts = failed_attempts + 1
                 WHERE email = :email
                 """
             ),
-            {"attempts": next_attempts, "email": normalized_email},
+            {"email": normalized_email},
+        )
+        purged = session.execute(
+            text(
+                """
+                DELETE FROM password_reset_codes
+                WHERE email = :email
+                  AND failed_attempts >= :max_attempts
+                """
+            ),
+            {
+                "email": normalized_email,
+                "max_attempts": MAX_RESET_VERIFY_ATTEMPTS,
+            },
         )
         session.commit()
+
+        if purged.rowcount and purged.rowcount > 0:
+            raise InvalidResetCodeError(
+                "Mã xác nhận đã bị hủy do nhập sai quá 5 lần. Vui lòng yêu cầu mã mới."
+            )
+        raise InvalidResetCodeError("Mã xác nhận không hợp lệ hoặc đã hết hạn.")
+
+    # Consume the valid OTP atomically so concurrent reset calls cannot reuse it
+    consumed = session.execute(
+        text(
+            """
+            DELETE FROM password_reset_codes
+            WHERE email = :email
+              AND code_hash = :code_hash
+              AND expires_at > :now
+            """
+        ),
+        {
+            "email": normalized_email,
+            "code_hash": candidate_hash,
+            "now": current_time,
+        },
+    )
+    if consumed.rowcount != 1:
+        session.rollback()
         raise InvalidResetCodeError("Mã xác nhận không hợp lệ hoặc đã hết hạn.")
 
     user = find_user_by_email(session, normalized_email)
     if user is None or not user.is_active:
-        session.execute(
-            text("DELETE FROM password_reset_codes WHERE email = :email"),
-            {"email": normalized_email},
-        )
         session.commit()
         raise InvalidResetCodeError("Tài khoản không hợp lệ.")
 
     user.password_hash = hash_password(new_password)
-    session.execute(
-        text("DELETE FROM password_reset_codes WHERE email = :email"),
-        {"email": normalized_email},
-    )
 
     try:
         session.commit()

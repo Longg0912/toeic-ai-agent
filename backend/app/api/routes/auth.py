@@ -47,6 +47,7 @@ from backend.app.services.email_service import (
 )
 from backend.app.services.password_reset import (
     InvalidResetCodeError,
+    ResetConfigurationError,
     create_password_reset_code,
     reset_user_password,
 )
@@ -179,10 +180,16 @@ def forgot_password_endpoint(
 
     enforce_reset_rate_limit(request, str(payload.email), action="forgot")
 
-    code = create_password_reset_code(
-        session=db,
-        email=str(payload.email),
-    )
+    try:
+        code = create_password_reset_code(
+            session=db,
+            email=str(payload.email),
+        )
+    except ResetConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from None
 
     if code is not None:
         try:
@@ -231,6 +238,11 @@ def reset_password_endpoint(
             reset_code=payload.reset_code,
             new_password=payload.new_password.get_secret_value(),
         )
+    except ResetConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from None
     except InvalidResetCodeError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

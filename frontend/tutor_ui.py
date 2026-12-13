@@ -24,7 +24,6 @@ MESSAGES_KEY = "toeic_tutor_messages"
 TOKEN_FINGERPRINT_KEY = "toeic_tutor_token_fingerprint"
 SELECTOR_VERSION_KEY = "toeic_tutor_selector_version"
 TRACES_BY_MSG_KEY = "toeic_tutor_traces_by_msg"
-HITL_TOGGLE_KEY = "toeic_tutor_require_hitl"
 PENDING_PROMPT_KEY = "toeic_tutor_queued_prompt"
 
 
@@ -176,6 +175,8 @@ def _render_pending_actions(
         with st.container(border=True):
             st.markdown(f"**{action.get('tool_label', action['tool_name'])}** (`{action['tool_name']}`)")
             st.write(action["summary"])
+            if action.get("triggered_after_rag"):
+                st.caption("Lưu ý: Đề xuất này xuất hiện trong lượt có tra cứu tài liệu — hãy kiểm tra kỹ trước khi xác nhận.")
 
             c_ok, c_cancel = st.columns(2)
             with c_ok:
@@ -291,14 +292,9 @@ def render_tutor_interface(
                 st.caption(f"Tổng số hội thoại: {total_sessions}")
                 st.divider()
 
-                require_hitl = st.toggle(
-                    "Xác nhận trước khi AI ghi dữ liệu",
-                    value=st.session_state.get(HITL_TOGGLE_KEY, True),
-                    key=HITL_TOGGLE_KEY,
-                    help=(
-                        "Khi bật, các hành động ghi (lưu từ vựng, đổi mục tiêu, tối ưu lộ trình) "
-                        "sẽ hiện thẻ xem trước để bạn bấm xác nhận."
-                    ),
+                st.caption(
+                    "Bảo vệ HITL: Luôn bật — mọi hành động ghi dữ liệu (lưu từ vựng, "
+                    "đổi mục tiêu, tối ưu lộ trình) đều bắt buộc bạn xác nhận trước khi thực thi."
                 )
 
             # 3. Load selected conversation if changed
@@ -402,7 +398,7 @@ def render_tutor_interface(
                             for event in client.stream_message(
                                 message=prompt,
                                 chat_session_id=current_session_id,
-                                require_action_confirmation=require_hitl,
+                                require_action_confirmation=True,
                             ):
                                 ev_type = event.get("type")
                                 if ev_type == "status":

@@ -265,9 +265,12 @@ class PendingAgentActionPublic(BaseModel):
     tool_label: str
     arguments: dict
     summary: str
-    status: Literal["pending", "executed", "cancelled", "failed"]
+    status: Literal["pending", "executing", "executed", "cancelled", "expired", "failed"]
     result: dict | None = None
+    error_message: str | None = None
+    triggered_after_rag: bool = False
     created_at: float
+    expires_at: float | None = None
     resolved_at: float | None = None
 
 

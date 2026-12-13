@@ -376,16 +376,96 @@ def _render_question_list_section(api_base_url: str) -> None:
                         st.rerun()
 
 
+def _render_ai_generate_questions_section(api_base_url: str) -> None:
+    """Allow Admins to generate a batch of Part 5 questions into pending_review for approval."""
+    st.markdown("#### Sinh lô câu hỏi Part 5 bằng Gemini (Lưu ở trạng thái Chờ duyệt)")
+    st.caption(
+        "Mọi câu hỏi do AI sinh đều tự động lưu ở trạng thái pending_review và ẩn khỏi học viên "
+        "cho đến khi Quản trị viên kiểm tra và bấm Duyệt ở tab 'Danh sách & Kiểm duyệt'."
+    )
+
+    skills_data, skills_err = _admin_request("GET", api_base_url, "/admin/skills")
+    skill_options: list[tuple[str, str | None]] = [("Tổng hợp Part 5 (mọi kỹ năng)", None)]
+    if not skills_err and skills_data:
+        for s in skills_data.get("items", []):
+            skill_options.append((f"{s['name']} ({s['code']})", s["code"]))
+
+    with st.form("admin_ai_generate_questions_form"):
+        c1, c2 = st.columns([2, 1])
+        with c1:
+            selected_skill = st.selectbox(
+                "Chủ điểm kỹ năng",
+                options=skill_options,
+                format_func=lambda pair: pair[0],
+            )
+        with c2:
+            count = st.slider("Số lượng câu cần sinh", min_value=1, max_value=10, value=3)
+
+        verify_with_ai = st.checkbox(
+            "Bật kiểm chứng đáp án độc lập bằng AI (chỉ giữ lại câu có duy nhất 1 đáp án đúng)",
+            value=True,
+        )
+        submitted = st.form_submit_button(
+            "Sinh lô câu hỏi chờ duyệt",
+            type="primary",
+            use_container_width=True,
+        )
+
+    if not submitted:
+        return
+
+    with st.spinner("Gemini đang biên soạn và kiểm chứng câu hỏi..."):
+        result, err = _admin_request(
+            "POST",
+            api_base_url,
+            "/admin/questions/generate",
+            json_body={
+                "skill_code": selected_skill[1],
+                "count": int(count),
+                "verify_with_ai": bool(verify_with_ai),
+            },
+        )
+
+    if err:
+        st.error(err)
+        return
+
+    result = result or {}
+    created_count = int(result.get("created_count", 0))
+    if created_count == 0:
+        st.warning(
+            "Không sinh được câu hỏi hợp lệ nào (kiểm tra GEMINI_API_KEY hoặc thử giảm bộ lọc)."
+        )
+        return
+
+    st.success(
+        f"Đã sinh {created_count}/{result.get('requested_count', count)} câu hỏi ở trạng thái "
+        "pending_review. Chuyển sang tab 'Danh sách & Kiểm duyệt' (lọc pending_review) để duyệt."
+    )
+    for q in result.get("items", []):
+        with st.container(border=True):
+            st.markdown(f"**ID #{q['id']} · Part {q['part']} · Đáp án đề xuất: {q['correct_option_key']}**")
+            st.write(q["content"])
+            for opt in q.get("options", []):
+                st.write(f"- **{opt['option_key']}.** {opt['content']}")
+            if q.get("explanation"):
+                st.caption(f"Giải thích: {q['explanation']}")
+
+
 def render_admin_questions_page(api_base_url: str) -> None:
     """Render full question management workspace."""
     st.header("Quản lý câu hỏi")
     st.caption("Tìm kiếm, chỉnh sửa, kiểm duyệt câu hỏi AI sinh và bổ sung câu hỏi mới.")
 
-    tab_list, tab_create = st.tabs(["Danh sách & Kiểm duyệt", "Thêm câu hỏi mới"])
+    tab_list, tab_create, tab_ai = st.tabs(
+        ["Danh sách & Kiểm duyệt", "Thêm câu hỏi mới", "Sinh câu hỏi AI (Chờ duyệt)"]
+    )
     with tab_list:
         _render_question_list_section(api_base_url)
     with tab_create:
         _render_create_question_form(api_base_url)
+    with tab_ai:
+        _render_ai_generate_questions_section(api_base_url)
 
 
 # =====================================================

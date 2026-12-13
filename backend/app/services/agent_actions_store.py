@@ -1,4 +1,4 @@
-"""Persistent Human-in-the-loop (HITL) action confirmation store for AI Tutor."""
+"""Persistent, concurrency-safe Human-in-the-loop (HITL) action store for AI Tutor."""
 
 from __future__ import annotations
 
@@ -9,7 +9,11 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from backend.app.services.tutor_tools import TUTOR_TOOL_REGISTRY
+from backend.app.services.tutor_tools import (
+    TUTOR_TOOL_REGISTRY,
+    ToolError,
+    ToolInputError,
+)
 
 ACTION_TOOL_NAMES: frozenset[str] = frozenset(
     {
@@ -25,13 +29,23 @@ ACTION_TOOL_LABELS_VI: dict[str, str] = {
     "adapt_active_study_plan": "Tối ưu lộ trình học đang hoạt động",
 }
 
+DEFAULT_ACTION_TTL_SECONDS = 15 * 60  # 15 minutes
+
 
 class PendingActionNotFoundError(Exception):
     """Raised when a pending action does not exist or is not owned by the user."""
 
 
 class PendingActionStateError(Exception):
-    """Raised when a pending action has already been resolved."""
+    """Raised when a pending action is expired, already claimed, or already resolved."""
+
+
+class PendingActionExecutionError(Exception):
+    """Raised when executing a confirmed action fails after claiming it."""
+
+    def __init__(self, message: str, *, is_input_error: bool = False) -> None:
+        super().__init__(message)
+        self.is_input_error = is_input_error
 
 
 def _ensure_actions_table(session: Session) -> None:
@@ -47,12 +61,47 @@ def _ensure_actions_table(session: Session) -> None:
                 summary TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending',
                 result_json TEXT,
+                error_message TEXT,
+                triggered_after_rag INTEGER NOT NULL DEFAULT 0,
                 created_at REAL NOT NULL,
+                expires_at REAL NOT NULL,
                 resolved_at REAL
             )
             """
         )
     )
+    cols_rows = session.execute(text("PRAGMA table_info(pending_agent_actions)")).fetchall()
+    existing_cols = {str(row[1]) for row in cols_rows}
+
+    if "error_message" not in existing_cols:
+        session.execute(
+            text("ALTER TABLE pending_agent_actions ADD COLUMN error_message TEXT")
+        )
+    if "triggered_after_rag" not in existing_cols:
+        session.execute(
+            text(
+                "ALTER TABLE pending_agent_actions "
+                "ADD COLUMN triggered_after_rag INTEGER NOT NULL DEFAULT 0"
+            )
+        )
+    if "expires_at" not in existing_cols:
+        session.execute(
+            text(
+                "ALTER TABLE pending_agent_actions "
+                "ADD COLUMN expires_at REAL NOT NULL DEFAULT 0"
+            )
+        )
+        session.execute(
+            text(
+                """
+                UPDATE pending_agent_actions
+                SET expires_at = created_at + :ttl
+                WHERE expires_at <= 0
+                """
+            ),
+            {"ttl": DEFAULT_ACTION_TTL_SECONDS},
+        )
+
     session.execute(
         text(
             """
@@ -86,9 +135,11 @@ def format_action_summary(tool_name: str, arguments: dict[str, Any]) -> str:
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
-    args = {}
+    args: dict[str, Any] = {}
     try:
-        args = json.loads(row[4]) if row[4] else {}
+        parsed_args = json.loads(row[4]) if row[4] else {}
+        if isinstance(parsed_args, dict):
+            args = parsed_args
     except ValueError:
         args = {}
 
@@ -108,15 +159,40 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
         "summary": str(row[5]),
         "status": str(row[6]),
         "result": result,
-        "created_at": float(row[8]),
-        "resolved_at": float(row[9]) if row[9] is not None else None,
+        "error_message": str(row[8]) if row[8] is not None else None,
+        "triggered_after_rag": bool(row[9]),
+        "created_at": float(row[10]),
+        "expires_at": float(row[11]) if row[11] is not None else None,
+        "resolved_at": float(row[12]) if row[12] is not None else None,
     }
 
 
 _COLS = """
     id, user_id, chat_session_id, tool_name, arguments_json,
-    summary, status, result_json, created_at, resolved_at
+    summary, status, result_json, error_message, triggered_after_rag,
+    created_at, expires_at, resolved_at
 """
+
+
+def _expire_stale_pending_actions(
+    session: Session,
+    *,
+    user_id: int,
+    now: float,
+) -> None:
+    session.execute(
+        text(
+            """
+            UPDATE pending_agent_actions
+            SET status = 'expired',
+                resolved_at = :now
+            WHERE user_id = :user_id
+              AND status = 'pending'
+              AND expires_at <= :now
+            """
+        ),
+        {"now": now, "user_id": user_id},
+    )
 
 
 def create_pending_action(
@@ -126,11 +202,14 @@ def create_pending_action(
     tool_name: str,
     arguments: dict[str, Any],
     chat_session_id: int | None = None,
+    triggered_after_rag: bool = False,
+    ttl_seconds: int = DEFAULT_ACTION_TTL_SECONDS,
     now: float | None = None,
 ) -> dict[str, Any]:
     """Queue a validated write tool call awaiting explicit student confirmation."""
     _ensure_actions_table(session)
     current_time = time.time() if now is None else now
+    expires_at = current_time + max(1, ttl_seconds)
     summary = format_action_summary(tool_name, arguments)
 
     res = session.execute(
@@ -138,11 +217,13 @@ def create_pending_action(
             """
             INSERT INTO pending_agent_actions (
                 user_id, chat_session_id, tool_name, arguments_json,
-                summary, status, result_json, created_at, resolved_at
+                summary, status, result_json, error_message,
+                triggered_after_rag, created_at, expires_at, resolved_at
             )
             VALUES (
                 :user_id, :chat_session_id, :tool_name, :arguments_json,
-                :summary, 'pending', NULL, :created_at, NULL
+                :summary, 'pending', NULL, NULL,
+                :triggered_after_rag, :created_at, :expires_at, NULL
             )
             """
         ),
@@ -152,7 +233,9 @@ def create_pending_action(
             "tool_name": tool_name,
             "arguments_json": json.dumps(arguments, ensure_ascii=False),
             "summary": summary,
+            "triggered_after_rag": 1 if triggered_after_rag else 0,
             "created_at": current_time,
+            "expires_at": expires_at,
         },
     )
     session.commit()
@@ -168,13 +251,29 @@ def attach_pending_actions_to_session(
     session: Session,
     *,
     user_id: int,
-    action_ids: list[int],
+    action_ids: list[int] | None,
     chat_session_id: int,
 ) -> None:
     """Link queued pending actions to the persisted chat session."""
+    _ensure_actions_table(session)
+    if action_ids is None:
+        session.execute(
+            text(
+                """
+                UPDATE pending_agent_actions
+                SET chat_session_id = :chat_session_id
+                WHERE user_id = :user_id
+                  AND status = 'pending'
+                  AND chat_session_id IS NULL
+                """
+            ),
+            {"chat_session_id": chat_session_id, "user_id": user_id},
+        )
+        session.commit()
+        return
+
     if not action_ids:
         return
-    _ensure_actions_table(session)
     for aid in action_ids:
         session.execute(
             text(
@@ -199,9 +298,14 @@ def list_pending_actions(
     user_id: int,
     chat_session_id: int | None = None,
     limit: int = 20,
+    now: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Return currently pending actions owned by the authenticated student."""
+    """Return active non-expired pending actions owned by the authenticated student."""
     _ensure_actions_table(session)
+    current_time = time.time() if now is None else now
+    _expire_stale_pending_actions(session, user_id=user_id, now=current_time)
+    session.commit()
+
     if chat_session_id is not None:
         rows = session.execute(
             text(
@@ -210,6 +314,7 @@ def list_pending_actions(
                 FROM pending_agent_actions
                 WHERE user_id = :user_id
                   AND status = 'pending'
+                  AND expires_at > :now
                   AND (chat_session_id = :chat_session_id OR chat_session_id IS NULL)
                 ORDER BY id DESC
                 LIMIT :limit
@@ -217,6 +322,7 @@ def list_pending_actions(
             ),
             {
                 "user_id": user_id,
+                "now": current_time,
                 "chat_session_id": chat_session_id,
                 "limit": limit,
             },
@@ -227,12 +333,14 @@ def list_pending_actions(
                 f"""
                 SELECT {_COLS}
                 FROM pending_agent_actions
-                WHERE user_id = :user_id AND status = 'pending'
+                WHERE user_id = :user_id
+                  AND status = 'pending'
+                  AND expires_at > :now
                 ORDER BY id DESC
                 LIMIT :limit
                 """
             ),
-            {"user_id": user_id, "limit": limit},
+            {"user_id": user_id, "now": current_time, "limit": limit},
         ).fetchall()
 
     return [_row_to_dict(row) for row in rows]
@@ -245,36 +353,133 @@ def confirm_pending_action(
     action_id: int,
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Verify ownership, execute the queued tool against the DB, and mark executed."""
+    """Atomically claim a pending action, execute its tool once, and record outcome.
+
+    Concurrency safety:
+    - Uses `UPDATE ... SET status = 'executing' WHERE id = :id AND user_id = :user_id
+      AND status = 'pending' AND expires_at > :now` and checks `rowcount == 1`.
+    - Duplicate/concurrent confirmation calls cannot execute the tool twice.
+    - ToolError or unexpected runtime failures transition the action to `failed`
+      with `error_message` instead of leaving it stuck in `pending`.
+    """
     _ensure_actions_table(session)
     current_time = time.time() if now is None else now
 
-    row = session.execute(
+    # 1. Atomically claim if pending and not expired.
+    claim = session.execute(
         text(
-            f"""
-            SELECT {_COLS}
-            FROM pending_agent_actions
-            WHERE id = :id AND user_id = :user_id
+            """
+            UPDATE pending_agent_actions
+            SET status = 'executing'
+            WHERE id = :id
+              AND user_id = :user_id
+              AND status = 'pending'
+              AND expires_at > :now
             """
         ),
-        {"id": action_id, "user_id": user_id},
-    ).fetchone()
+        {"id": action_id, "user_id": user_id, "now": current_time},
+    )
+    session.commit()
 
-    if row is None:
-        raise PendingActionNotFoundError("Không tìm thấy hành động chờ xác nhận.")
+    if claim.rowcount != 1:
+        row = session.execute(
+            text(
+                f"""
+                SELECT {_COLS}
+                FROM pending_agent_actions
+                WHERE id = :id AND user_id = :user_id
+                """
+            ),
+            {"id": action_id, "user_id": user_id},
+        ).fetchone()
 
-    action = _row_to_dict(row)
-    if action["status"] != "pending":
+        if row is None:
+            raise PendingActionNotFoundError("Không tìm thấy hành động chờ xác nhận.")
+
+        action = _row_to_dict(row)
+        if action["status"] == "pending" and (action["expires_at"] or 0.0) <= current_time:
+            session.execute(
+                text(
+                    """
+                    UPDATE pending_agent_actions
+                    SET status = 'expired', resolved_at = :now
+                    WHERE id = :id AND user_id = :user_id AND status = 'pending'
+                    """
+                ),
+                {"now": current_time, "id": action_id, "user_id": user_id},
+            )
+            session.commit()
+            raise PendingActionStateError(
+                "Đề xuất hành động đã hết hạn hiệu lực (15 phút). Vui lòng yêu cầu AI tạo lại."
+            )
+
         raise PendingActionStateError(
             f"Hành động này đã ở trạng thái '{action['status']}' và không thể xác nhận lại."
         )
 
-    tool_result = TUTOR_TOOL_REGISTRY.execute(
-        name=action["tool_name"],
-        arguments=action["arguments"],
-        db=session,
-        student_id=user_id,
-    )
+    # 2. Load claimed payload and execute tool safely.
+    claimed_row = session.execute(
+        text(f"SELECT {_COLS} FROM pending_agent_actions WHERE id = :id"),
+        {"id": action_id},
+    ).fetchone()
+    action = _row_to_dict(claimed_row)
+
+    try:
+        tool_result = TUTOR_TOOL_REGISTRY.execute(
+            name=action["tool_name"],
+            arguments=action["arguments"],
+            db=session,
+            student_id=user_id,
+        )
+    except ToolInputError as exc:
+        session.rollback()
+        err_msg = str(exc)[:500]
+        session.execute(
+            text(
+                """
+                UPDATE pending_agent_actions
+                SET status = 'failed',
+                    error_message = :error_message,
+                    resolved_at = :resolved_at
+                WHERE id = :id AND user_id = :user_id
+                """
+            ),
+            {
+                "error_message": err_msg,
+                "resolved_at": current_time,
+                "id": action_id,
+                "user_id": user_id,
+            },
+        )
+        session.commit()
+        raise PendingActionExecutionError(
+            f"Tham số hành động không hợp lệ: {err_msg}",
+            is_input_error=True,
+        ) from None
+    except (ToolError, Exception) as exc:
+        session.rollback()
+        err_msg = str(exc)[:500] or "Tool execution failed."
+        session.execute(
+            text(
+                """
+                UPDATE pending_agent_actions
+                SET status = 'failed',
+                    error_message = :error_message,
+                    resolved_at = :resolved_at
+                WHERE id = :id AND user_id = :user_id
+                """
+            ),
+            {
+                "error_message": err_msg,
+                "resolved_at": current_time,
+                "id": action_id,
+                "user_id": user_id,
+            },
+        )
+        session.commit()
+        raise PendingActionExecutionError(
+            "Không thể thực thi hành động đã xác nhận. Hành động đã được đánh dấu lỗi."
+        ) from None
 
     session.execute(
         text(
@@ -282,6 +487,7 @@ def confirm_pending_action(
             UPDATE pending_agent_actions
             SET status = 'executed',
                 result_json = :result_json,
+                error_message = NULL,
                 resolved_at = :resolved_at
             WHERE id = :id AND user_id = :user_id
             """
@@ -309,46 +515,42 @@ def cancel_pending_action(
     action_id: int,
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Cancel a queued write action without modifying any learning records."""
+    """Atomically cancel a queued pending action without modifying learning records."""
     _ensure_actions_table(session)
     current_time = time.time() if now is None else now
 
-    row = session.execute(
-        text(
-            f"""
-            SELECT {_COLS}
-            FROM pending_agent_actions
-            WHERE id = :id AND user_id = :user_id
-            """
-        ),
-        {"id": action_id, "user_id": user_id},
-    ).fetchone()
-
-    if row is None:
-        raise PendingActionNotFoundError("Không tìm thấy hành động chờ xác nhận.")
-
-    action = _row_to_dict(row)
-    if action["status"] != "pending":
-        raise PendingActionStateError(
-            f"Hành động này đã ở trạng thái '{action['status']}'."
-        )
-
-    session.execute(
+    res = session.execute(
         text(
             """
             UPDATE pending_agent_actions
             SET status = 'cancelled',
                 resolved_at = :resolved_at
-            WHERE id = :id AND user_id = :user_id
+            WHERE id = :id
+              AND user_id = :user_id
+              AND status = 'pending'
             """
         ),
-        {
-            "resolved_at": current_time,
-            "id": action_id,
-            "user_id": user_id,
-        },
+        {"resolved_at": current_time, "id": action_id, "user_id": user_id},
     )
     session.commit()
+
+    if res.rowcount != 1:
+        row = session.execute(
+            text(
+                f"""
+                SELECT {_COLS}
+                FROM pending_agent_actions
+                WHERE id = :id AND user_id = :user_id
+                """
+            ),
+            {"id": action_id, "user_id": user_id},
+        ).fetchone()
+        if row is None:
+            raise PendingActionNotFoundError("Không tìm thấy hành động chờ xác nhận.")
+        action = _row_to_dict(row)
+        raise PendingActionStateError(
+            f"Hành động này đã ở trạng thái '{action['status']}'."
+        )
 
     updated = session.execute(
         text(f"SELECT {_COLS} FROM pending_agent_actions WHERE id = :id"),
