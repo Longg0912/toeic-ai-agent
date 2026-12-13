@@ -587,3 +587,322 @@ def chat_with_tutor(
         raise GeminiServiceError(
             "Gemini could not generate a chat response."
         ) from exc
+
+
+TOOL_LABELS_VI: dict[str, str] = {
+    "get_student_profile": "Đọc hồ sơ & điểm mục tiêu",
+    "get_learning_progress": "Kiểm tra thống kê tiến độ học tập",
+    "get_weak_skills": "Phân tích nhóm kỹ năng yếu nhất",
+    "search_question": "Tìm kiếm câu hỏi trong ngân hàng đề",
+    "recommend_questions": "Đề xuất câu hỏi luyện tập phù hợp",
+    "retrieve_global_knowledge": "Tra cứu kho kiến thức TOEIC (Hybrid RAG)",
+    "retrieve_personal_documents": "Tra cứu tài liệu cá nhân (Personal RAG)",
+    "add_vocab_card": "Lưu từ vào Sổ từ vựng SRS",
+    "update_target_score": "Cập nhật điểm TOEIC mục tiêu",
+    "adapt_active_study_plan": "Tối ưu lộ trình học đang hoạt động",
+}
+
+
+def _chunk_text_for_stream(text: str, chunk_size: int = 24) -> list[str]:
+    """Split final text into smooth word-aligned chunks for SSE streaming."""
+    if not text:
+        return []
+    tokens = text.split(" ")
+    chunks: list[str] = []
+    current = ""
+    for idx, token in enumerate(tokens):
+        piece = token if idx == 0 else f" {token}"
+        if len(current) + len(piece) >= chunk_size and current:
+            chunks.append(current)
+            current = piece
+        else:
+            current += piece
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _summarize_tool_result(tool_name: str, result: dict) -> str:
+    if "error" in result:
+        return str(result.get("message") or result["error"])
+    if result.get("status") == "awaiting_user_confirmation":
+        return str(result.get("summary") or "Đang chờ học viên xác nhận.")
+    if tool_name == "get_weak_skills":
+        skills = result.get("weak_skills") or []
+        return f"Phát hiện {len(skills)} kỹ năng yếu." if skills else "Chưa đủ dữ liệu kỹ năng yếu."
+    if tool_name == "get_learning_progress":
+        return f"Độ chính xác {result.get('accuracy_percent', 0)}% ({result.get('first_attempt_count', 0)} lượt đầu)."
+    if tool_name == "get_student_profile":
+        score = result.get("target_score")
+        return f"Điểm mục tiêu: {score}." if score is not None else "Chưa đặt điểm mục tiêu."
+    if tool_name in {"retrieve_global_knowledge", "retrieve_personal_documents"}:
+        return f"Tìm thấy {result.get('result_count', 0)} đoạn trích liên quan."
+    if tool_name == "recommend_questions":
+        return f"Gợi ý {result.get('result_count', 0)} câu hỏi luyện tập."
+    if tool_name == "search_question":
+        return f"Tìm thấy {result.get('result_count', 0)} câu hỏi."
+    return str(result.get("message") or "Hoàn tất.")
+
+
+def stream_chat_with_tutor(
+    messages: list[dict[str, str]],
+    *,
+    db: Session,
+    student_id: int,
+    require_action_confirmation: bool = True,
+):
+    """Generator running the multi-round Gemini Agent loop and yielding live trace/SSE events.
+
+    Supports Human-in-the-loop (HITL) confirmation for Action Tools when
+    `require_action_confirmation=True`: instead of mutating DB immediately,
+    the write action is queued in `pending_agent_actions` for explicit student approval.
+    """
+    from backend.app.services.agent_actions_store import (
+        ACTION_TOOL_NAMES,
+        create_pending_action,
+    )
+
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip()
+
+    if not api_key:
+        raise GeminiConfigurationError("GEMINI_API_KEY is not configured.")
+    if not model:
+        raise GeminiConfigurationError("GEMINI_MODEL is not configured.")
+    if not messages:
+        raise ValueError("Conversation must contain at least one message.")
+
+    gemini_contents = []
+    for message in messages:
+        role = message.get("role")
+        content = message.get("content")
+        if role not in {"user", "assistant"}:
+            raise ValueError("Unsupported chat message role.")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Chat message content must not be empty.")
+
+        gemini_role = "model" if role == "assistant" else "user"
+        gemini_contents.append(
+            types.Content(
+                role=gemini_role,
+                parts=[types.Part.from_text(text=content.strip())],
+            )
+        )
+
+    tool_config = types.GenerateContentConfig(
+        system_instruction=CHAT_SYSTEM_INSTRUCTION,
+        temperature=0.4,
+        tools=[build_gemini_tool()],
+    )
+    final_config = types.GenerateContentConfig(
+        system_instruction=CHAT_SYSTEM_INSTRUCTION,
+        temperature=0.4,
+    )
+
+    tool_trace: list[dict] = []
+    pending_actions: list[dict] = []
+
+    yield {
+        "type": "status",
+        "message": "AI Agent đang phân tích yêu cầu...",
+    }
+
+    try:
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model=model,
+            contents=gemini_contents,
+            config=tool_config,
+        )
+
+        total_tool_calls = 0
+        answer = ""
+
+        for round_index in range(MAX_TOOL_ROUNDS):
+            model_content, function_calls = _extract_function_calls(response)
+
+            if not function_calls:
+                answer = (response.text or "").strip()
+                break
+
+            if model_content is None:
+                raise GeminiServiceError("Gemini returned an invalid tool response.")
+
+            function_response_parts = []
+
+            for function_call in function_calls:
+                function_name = getattr(function_call, "name", None)
+                arguments = getattr(function_call, "args", None)
+                if not isinstance(function_name, str) or not function_name.strip():
+                    raise GeminiServiceError("Gemini returned an invalid function call.")
+                if not isinstance(arguments, dict):
+                    arguments = {}
+
+                label = TOOL_LABELS_VI.get(function_name, function_name)
+                is_action = function_name in ACTION_TOOL_NAMES
+
+                if total_tool_calls >= MAX_TOOL_CALLS:
+                    result_payload = {
+                        "error": "tool_call_limit_reached",
+                        "message": "The maximum number of tool calls has been reached.",
+                    }
+                    trace_item = {
+                        "round": round_index + 1,
+                        "tool": function_name,
+                        "label": label,
+                        "is_action": is_action,
+                        "status": "error",
+                        "summary": "Đạt giới hạn lượt gọi công cụ.",
+                    }
+                    tool_trace.append(trace_item)
+                    yield {"type": "tool_call", **trace_item}
+                    function_response_parts.append(
+                        types.Part.from_function_response(
+                            name=function_name,
+                            response={"result": result_payload},
+                        )
+                    )
+                    continue
+
+                total_tool_calls += 1
+
+                yield {
+                    "type": "status",
+                    "message": f"Vòng {round_index + 1}: Đang chạy {label}...",
+                }
+
+                # Human-in-the-loop interception for write Action Tools
+                if require_action_confirmation and is_action:
+                    try:
+                        definition = TUTOR_TOOL_REGISTRY.get(function_name)
+                        TUTOR_TOOL_REGISTRY._validate_arguments(definition, arguments)
+                        queued = create_pending_action(
+                            db,
+                            user_id=student_id,
+                            tool_name=function_name,
+                            arguments=arguments,
+                        )
+                        pending_actions.append(queued)
+                        result_payload = {
+                            "status": "awaiting_user_confirmation",
+                            "action_id": queued["id"],
+                            "tool_name": function_name,
+                            "summary": queued["summary"],
+                            "message": (
+                                "Hành động ghi dữ liệu này đã được xếp hàng chờ học viên "
+                                "bấm nút 'Xác nhận thực thi' trên giao diện. Hãy thông báo "
+                                "ngắn gọn nội dung thay đổi dự kiến và mời học viên bấm xác nhận."
+                            ),
+                        }
+                        trace_item = {
+                            "round": round_index + 1,
+                            "tool": function_name,
+                            "label": label,
+                            "is_action": True,
+                            "status": "awaiting_confirmation",
+                            "summary": queued["summary"],
+                        }
+                        tool_trace.append(trace_item)
+                        yield {"type": "tool_call", **trace_item}
+                        yield {"type": "pending_action", "action": queued}
+                    except ToolInputError as exc:
+                        result_payload = {
+                            "error": "invalid_tool_arguments",
+                            "message": str(exc),
+                        }
+                        trace_item = {
+                            "round": round_index + 1,
+                            "tool": function_name,
+                            "label": label,
+                            "is_action": True,
+                            "status": "error",
+                            "summary": str(exc),
+                        }
+                        tool_trace.append(trace_item)
+                        yield {"type": "tool_call", **trace_item}
+
+                    function_response_parts.append(
+                        types.Part.from_function_response(
+                            name=function_name,
+                            response={"result": result_payload},
+                        )
+                    )
+                    continue
+
+                # Standard execution (Read Tools or autonomous Action Tools)
+                part = _execute_gemini_tool_call(
+                    function_call=function_call,
+                    db=db,
+                    student_id=student_id,
+                )
+                resp_dict = getattr(getattr(part, "function_response", None), "response", {}) or {}
+                result_payload = resp_dict.get("result", {}) if isinstance(resp_dict, dict) else {}
+                has_err = isinstance(result_payload, dict) and "error" in result_payload
+                trace_item = {
+                    "round": round_index + 1,
+                    "tool": function_name,
+                    "label": label,
+                    "is_action": is_action,
+                    "status": "error" if has_err else "completed",
+                    "summary": _summarize_tool_result(
+                        function_name,
+                        result_payload if isinstance(result_payload, dict) else {},
+                    ),
+                }
+                tool_trace.append(trace_item)
+                yield {"type": "tool_call", **trace_item}
+                function_response_parts.append(part)
+
+            gemini_contents.append(model_content)
+            gemini_contents.append(
+                types.Content(
+                    role="user",
+                    parts=function_response_parts,
+                )
+            )
+
+            limit_reached = (
+                total_tool_calls >= MAX_TOOL_CALLS
+                or round_index == MAX_TOOL_ROUNDS - 1
+            )
+
+            yield {
+                "type": "status",
+                "message": "AI Agent đang tổng hợp câu trả lời...",
+            }
+
+            response = client.models.generate_content(
+                model=model,
+                contents=gemini_contents,
+                config=final_config if limit_reached else tool_config,
+            )
+
+        if not answer:
+            answer = (response.text or "").strip()
+
+        if not answer:
+            raise GeminiServiceError("Gemini returned an empty final response.")
+
+        for piece in _chunk_text_for_stream(answer):
+            yield {"type": "token", "text": piece}
+
+        yield {
+            "type": "final",
+            "content": answer,
+            "tool_trace": tool_trace,
+            "pending_actions": pending_actions,
+        }
+
+    except GeminiServiceError:
+        raise
+    except Exception as exc:
+        logger.error(
+            "Gemini stream chat request failed: type=%s, code=%s, status=%s, model=%s",
+            type(exc).__name__,
+            getattr(exc, "code", None),
+            getattr(exc, "status", None),
+            model,
+        )
+        raise GeminiServiceError(
+            "Gemini could not generate a chat response."
+        ) from exc

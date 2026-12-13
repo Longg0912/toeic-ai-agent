@@ -38,7 +38,7 @@ Hệ thống áp dụng phân quyền theo vai trò (**RBAC**), tách biệt ho�
 * **Sổ tay lỗi sai (Mistake Notebook & Mistake Drill):** Tự động gom các câu từng làm sai theo Part và kỹ năng yếu, cho phép tạo nhanh bài ôn tập lỗi sai và tự đánh dấu *Đã khắc phục* khi trả lời đúng.
 * **Sổ từ vựng & Flashcards (Vocabulary SRS — SM-2):** Lưu từ/cụm từ TOEIC, quản lý danh sách và ôn tập theo thuật toán lặp lại ngắt quãng SM-2 (4 mức *Quên / Khó / Tốt / Dễ*).
 * **Tài liệu cá nhân (Personal RAG):** Tải lên ghi chú học tập (**PDF, DOCX, TXT, MD, HTML** tối đa 10 MB), tự động trích xuất/chia đoạn, tra cứu nhanh và kết nối trực tiếp với Gia sư AI.
-* **Gia sư AI (Multi-turn AI Tutor Agent):** Hội thoại nhiều lượt có lưu lịch sử và tích hợp **10 công cụ (7 Read + 3 Action Tools)**:
+* **Gia sư AI (Multi-turn AI Tutor Agent):** Vòng lặp Gemini Function Calling đa bước (tối đa 5 vòng / 8 lượt gọi công cụ), **Streaming SSE + Nhật ký gọi công cụ (Tool Trace)**, **Xác nhận an toàn (Human-in-the-loop)** cho hành động ghi, **Gợi ý chủ động hằng ngày (Proactive Check-in)** và **Hybrid Search (Vector + Lexical RRF)** cho Global RAG với **10 công cụ (7 Read + 3 Action Tools)**:
   * *Tra cứu & Đọc (Read Tools):* `get_student_profile`, `get_learning_progress`, `get_weak_skills`, `search_question`, `recommend_questions`, `retrieve_global_knowledge`, `retrieve_personal_documents`
   * *Hành động trực tiếp (Action Tools):* `add_vocab_card` (lưu từ vựng SRS), `update_target_score` (cập nhật điểm mục tiêu), `adapt_active_study_plan` (tự động tối ưu lộ trình học)
 
@@ -115,11 +115,13 @@ python -m streamlit run frontend/app.py --server.port 8502
 
 ### Tạo tài khoản Quản trị viên (Admin)
 
-Chạy lệnh sau để tạo (hoặc cập nhật) tài khoản quản trị mặc định:
+Chạy script CLI an toàn (nhập email và mật khẩu tương tác, không lưu mật khẩu cứng trong mã nguồn):
 
 ```powershell
-python -c "from backend.app.db.session import SessionLocal; from backend.app.db.models import User; from backend.app.security.password import hash_password; db=SessionLocal(); email='admin@admin.com'; u=db.query(User).filter(User.email==email).first(); u = u or User(email=email, password_hash=hash_password('Admin@123456'), role='admin', is_active=True); u.role='admin'; u.is_active=True; u.password_hash=hash_password('Admin@123456'); db.add(u); db.commit(); print('Admin ready:', u.email); db.close()"
+python scripts/create_admin.py
 ```
+
+Hoặc truyền qua biến môi trường khi triển khai tự động (`ADMIN_EMAIL`, `ADMIN_PASSWORD`).
 
 ## 7. Kiểm thử tự động
 

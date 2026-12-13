@@ -1,6 +1,8 @@
 """HTTP client for the Gemini TOEIC Tutor API."""
 
 import os
+import json
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -634,3 +636,112 @@ class TutorAPIClient:
             "updated_at": updated_at,
             "messages": parsed_messages,
         }
+
+
+    def stream_message(
+        self,
+        message: str,
+        *,
+        chat_session_id: int | None = None,
+        selection_context: dict[str, Any] | None = None,
+        require_action_confirmation: bool = True,
+    ) -> Iterator[dict[str, Any]]:
+        """Stream SSE events from POST /tutor/chat/stream."""
+        clean_message = self._validate_chat_message(message)
+        payload: dict[str, Any] = {
+            "message": clean_message,
+            "require_action_confirmation": bool(require_action_confirmation),
+        }
+
+        if chat_session_id is not None:
+            self._validate_positive_id(chat_session_id, "chat_session_id")
+            payload["chat_session_id"] = chat_session_id
+
+        if selection_context is not None:
+            payload["selection_context"] = self._validate_selection_context(
+                selection_context
+            )
+
+        try:
+            with self._client.stream(
+                "POST",
+                "/tutor/chat/stream",
+                json=payload,
+                headers={"Accept": "text/event-stream"},
+            ) as response:
+                if response.status_code >= 400:
+                    response.read()
+                    raise self._build_error(response)
+
+                for raw_line in response.iter_lines():
+                    if not raw_line:
+                        continue
+                    line = raw_line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str:
+                        continue
+                    try:
+                        event = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict):
+                        if event.get("type") == "error":
+                            raise TutorAPIError(
+                                str(event.get("detail") or "Gia sư AI gặp sự cố."),
+                                status_code=event.get("status_code"),
+                            )
+                        yield event
+        except TutorAPIError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise TutorAPIError(
+                "Kết nối tới Gia sư AI bị quá thời gian chờ."
+            ) from exc
+        except httpx.RequestError as exc:
+            raise TutorAPIError(
+                "Không thể kết nối tới FastAPI Backend."
+            ) from exc
+
+    def list_pending_actions(
+        self,
+        *,
+        chat_session_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """List pending Human-in-the-loop actions for the authenticated student."""
+        params: dict[str, Any] = {}
+        if chat_session_id is not None:
+            self._validate_positive_id(chat_session_id, "chat_session_id")
+            params["chat_session_id"] = chat_session_id
+
+        data = self._request_json(
+            "GET",
+            "/tutor/actions/pending",
+            params=params or None,
+        )
+        items = data.get("items")
+        return items if isinstance(items, list) else []
+
+    def confirm_action(self, action_id: int) -> dict[str, Any]:
+        """Confirm and execute a pending AI Agent write action."""
+        self._validate_positive_id(action_id, "action_id")
+        return self._request_json(
+            "POST",
+            f"/tutor/actions/{action_id}/confirm",
+        )
+
+    def cancel_action(self, action_id: int) -> dict[str, Any]:
+        """Cancel a pending AI Agent write action."""
+        self._validate_positive_id(action_id, "action_id")
+        return self._request_json(
+            "POST",
+            f"/tutor/actions/{action_id}/cancel",
+        )
+
+    def get_proactive_checkin(self) -> dict[str, Any]:
+        """Fetch proactive daily check-in insights and recommendations."""
+        return self._request_json(
+            "GET",
+            "/tutor/proactive-checkin",
+        )

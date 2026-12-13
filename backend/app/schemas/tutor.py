@@ -242,3 +242,63 @@ class TutorChatSessionDetailResponse(BaseModel):
     updated_at: datetime
 
     messages: list[TutorChatMessagePublic]
+
+
+class TutorStreamChatRequest(TutorChatRequest):
+    """Request schema for SSE streaming chat with optional HITL confirmation."""
+
+    require_action_confirmation: bool = Field(
+        default=True,
+        description=(
+            "When true, write Action Tools are queued for explicit user confirmation "
+            "before mutating the database."
+        ),
+    )
+
+
+class PendingAgentActionPublic(BaseModel):
+    """A queued AI Agent write action awaiting or finished confirmation."""
+
+    id: int = Field(gt=0)
+    chat_session_id: int | None = None
+    tool_name: str
+    tool_label: str
+    arguments: dict
+    summary: str
+    status: Literal["pending", "executed", "cancelled", "failed"]
+    result: dict | None = None
+    created_at: float
+    resolved_at: float | None = None
+
+
+class PendingAgentActionListResponse(BaseModel):
+    """List of pending write actions for the current student."""
+
+    total: int = Field(ge=0)
+    items: list[PendingAgentActionPublic]
+
+
+class ProactiveRecommendationPublic(BaseModel):
+    """One proactive study recommendation generated from student activity."""
+
+    code: str
+    priority: Literal["high", "medium", "low"]
+    title: str
+    message: str
+    target_nav: str
+    suggested_prompt: str
+
+
+class ProactiveCheckinResponse(BaseModel):
+    """Proactive daily check-in summary for the authenticated student."""
+
+    headline: str
+    days_inactive: int | None = None
+    vocab_due_count: int = Field(ge=0)
+    vocab_total_count: int = Field(ge=0)
+    unresolved_mistakes_count: int = Field(ge=0)
+    active_plan_title: str | None = None
+    today_tasks_count: int = Field(ge=0)
+    overdue_tasks_count: int = Field(ge=0)
+    top_weak_skills: list[str]
+    recommendations: list[ProactiveRecommendationPublic]

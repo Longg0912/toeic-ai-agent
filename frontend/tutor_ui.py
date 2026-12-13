@@ -1,4 +1,4 @@
-"""Streamlit UI for multi-turn TOEIC AI Tutor chat."""
+"""Streamlit UI for multi-turn TOEIC AI Tutor Agent (Streaming SSE, Tool Trace, HITL & Proactive Check-in)."""
 
 from __future__ import annotations
 
@@ -23,17 +23,22 @@ ACTIVE_SESSION_KEY = "toeic_tutor_active_session"
 MESSAGES_KEY = "toeic_tutor_messages"
 TOKEN_FINGERPRINT_KEY = "toeic_tutor_token_fingerprint"
 SELECTOR_VERSION_KEY = "toeic_tutor_selector_version"
+TRACES_BY_MSG_KEY = "toeic_tutor_traces_by_msg"
+HITL_TOGGLE_KEY = "toeic_tutor_require_hitl"
+PENDING_PROMPT_KEY = "toeic_tutor_queued_prompt"
 
 
 # =====================================================
 # Session state helpers
 # =====================================================
 
+
 def _reset_chat_state() -> None:
     """Clear the local chat UI state."""
 
     st.session_state[ACTIVE_SESSION_KEY] = None
     st.session_state[MESSAGES_KEY] = []
+    st.session_state[TRACES_BY_MSG_KEY] = {}
 
     st.session_state[SELECTOR_VERSION_KEY] = (
         st.session_state.get(SELECTOR_VERSION_KEY, 0) + 1
@@ -53,29 +58,52 @@ def _sync_user_state(token: str) -> None:
 
     if previous_fingerprint != fingerprint:
         _reset_chat_state()
+        st.session_state[TOKEN_FINGERPRINT_KEY] = fingerprint
 
-        st.session_state[TOKEN_FINGERPRINT_KEY] = (
-            fingerprint
-        )
+
+def _render_tool_trace_expander(trace: list[dict[str, Any]]) -> None:
+    """Render a compact, readable Agent Tool Trace block."""
+    if not trace:
+        return
+    status_vi = {
+        "completed": "Hoàn tất",
+        "awaiting_confirmation": "Chờ xác nhận",
+        "error": "Lỗi",
+    }
+    with st.expander(
+        f"Nhật ký thực thi AI Agent ({len(trace)} lượt gọi công cụ)",
+        expanded=False,
+    ):
+        for step in trace:
+            kind = "Action" if step.get("is_action") else "Read"
+            st_label = status_vi.get(step.get("status", ""), step.get("status", ""))
+            st.markdown(
+                f"- **Vòng {step.get('round', 1)} · `{step.get('tool', '')}`** "
+                f"({kind} · {st_label}) — {step.get('summary', '')}"
+            )
 
 
 def _render_messages(
     messages: list[dict[str, Any]],
+    traces_by_msg: dict[str, list[dict[str, Any]]],
 ) -> None:
-    """Render the conversation messages."""
+    """Render the conversation messages and any stored tool traces."""
 
     if not messages:
         st.info(
-            "Xin chào! Tôi là gia sư TOEIC AI. "
-            "Bạn có thể hỏi tôi về ngữ pháp, từ vựng, "
-            "cấu trúc câu hoặc cách làm bài TOEIC."
+            "Xin chào! Tôi là Gia sư TOEIC AI Agent. "
+            "Tôi có thể phân tích điểm yếu, tra cứu kho tài liệu Dual-RAG, "
+            "lưu từ vựng SRS, cập nhật điểm mục tiêu và tối ưu lộ trình học của bạn."
         )
         return
 
     for message in messages:
         role = message["role"]
+        msg_id = str(message.get("id", ""))
 
         with st.chat_message(role):
+            if role == "assistant" and msg_id in traces_by_msg:
+                _render_tool_trace_expander(traces_by_msg[msg_id])
             st.markdown(message["content"])
 
 
@@ -92,28 +120,114 @@ def _session_label(
     )
 
 
+def _render_proactive_checkin(client: TutorAPIClient) -> None:
+    """Display proactive daily check-in alerts and one-click triggers."""
+    try:
+        checkin = client.get_proactive_checkin()
+    except (TutorAPIError, ValueError):
+        return
+
+    recs = checkin.get("recommendations") or []
+    headline = checkin.get("headline") or ""
+
+    if not recs:
+        return
+
+    with st.expander(
+        f"Gợi ý chủ động hôm nay ({len(recs)} mục cần chú ý)",
+        expanded=len(recs) <= 2,
+    ):
+        if headline:
+            st.caption(headline)
+
+        for idx, rec in enumerate(recs):
+            with st.container(border=True):
+                c_text, c_btn = st.columns([2.6, 1.2])
+                with c_text:
+                    st.markdown(f"**{rec['title']}**")
+                    st.caption(rec["message"])
+                with c_btn:
+                    if st.button(
+                        "Hỏi AI xử lý ngay",
+                        key=f"proactive_ask_ai_{idx}_{rec['code']}",
+                        type="primary" if rec.get("priority") == "high" else "secondary",
+                        use_container_width=True,
+                    ):
+                        st.session_state[PENDING_PROMPT_KEY] = rec["suggested_prompt"]
+                        st.rerun()
+
+
+def _render_pending_actions(
+    client: TutorAPIClient,
+    active_session_id: int | None,
+) -> None:
+    """Render Human-in-the-loop confirmation cards for queued AI Agent write actions."""
+    try:
+        pending = client.list_pending_actions(chat_session_id=active_session_id)
+    except (TutorAPIError, ValueError):
+        return
+
+    if not pending:
+        return
+
+    st.markdown("#### Hành động AI đề xuất (Chờ xác nhận)")
+    for action in pending:
+        aid = action["id"]
+        with st.container(border=True):
+            st.markdown(f"**{action.get('tool_label', action['tool_name'])}** (`{action['tool_name']}`)")
+            st.write(action["summary"])
+
+            c_ok, c_cancel = st.columns(2)
+            with c_ok:
+                if st.button(
+                    "Xác nhận thực thi",
+                    key=f"hitl_confirm_{aid}",
+                    type="primary",
+                    use_container_width=True,
+                ):
+                    try:
+                        done = client.confirm_action(aid)
+                    except (TutorAPIError, ValueError) as exc:
+                        st.error(str(exc))
+                    else:
+                        msg = (done.get("result") or {}).get("message") or "Đã thực thi thành công."
+                        st.success(f"Đã thực thi: {msg}")
+                        st.rerun()
+            with c_cancel:
+                if st.button(
+                    "Hủy bỏ",
+                    key=f"hitl_cancel_{aid}",
+                    use_container_width=True,
+                ):
+                    try:
+                        client.cancel_action(aid)
+                    except (TutorAPIError, ValueError) as exc:
+                        st.error(str(exc))
+                    else:
+                        st.info("Đã hủy hành động đề xuất.")
+                        st.rerun()
+
+
 # =====================================================
 # Main Tutor UI
 # =====================================================
 
+
 def render_tutor_interface(
     api_base_url: str,
 ) -> None:
-    """Render the authenticated multi-turn Tutor interface."""
+    """Render the authenticated multi-turn AI Tutor Agent interface."""
 
     token = get_active_token(st.session_state)
-
-    # The authentication UI is responsible for login.
     if not token:
         return
 
     _sync_user_state(token)
 
     st.header("Gia sư AI TOEIC")
-
     st.caption(
-        "AI Agent tích hợp 10 công cụ (7 công cụ tra cứu + 3 công cụ hành động): "
-        "phân tích điểm yếu, tra cứu Dual-RAG, lưu từ vựng SRS, cập nhật điểm mục tiêu và tối ưu lộ trình học."
+        "AI Agent tích hợp 10 công cụ (7 tra cứu + 3 hành động), Streaming SSE theo thời gian thực, "
+        "nhật ký gọi công cụ (Tool Trace) và cơ chế xác nhận an toàn (Human-in-the-loop)."
     )
 
     try:
@@ -122,39 +236,24 @@ def render_tutor_interface(
             access_token=token,
         ) as client:
 
-            # -----------------------------------------
+            # 0. Proactive Daily Check-in
+            _render_proactive_checkin(client)
+
             # 1. Load the current user's chat sessions
-            # -----------------------------------------
-
-            sessions_data = client.list_sessions(
-                limit=50,
-                offset=0,
-            )
-
+            sessions_data = client.list_sessions(limit=50, offset=0)
             sessions = sessions_data["items"]
             total_sessions = sessions_data["total"]
 
             session_labels = {
                 item["id"]: (
-                    f'{item["title"][:45]}'
-                    f' · {item["message_count"]} tin nhắn'
+                    f'{item["title"][:45]} · {item["message_count"]} tin nhắn'
                 )
                 for item in sessions
             }
+            session_ids = [item["id"] for item in sessions]
 
-            session_ids = [
-                item["id"]
-                for item in sessions
-            ]
-
-            # -----------------------------------------
             # 2. Conversation list and chat area
-            # -----------------------------------------
-
-            history_col, chat_col = st.columns(
-                [1, 2.2],
-                gap="large",
-            )
+            history_col, chat_col = st.columns([1, 2.2], gap="large")
 
             with history_col:
                 st.subheader("Lịch sử hội thoại")
@@ -167,109 +266,73 @@ def render_tutor_interface(
                     _reset_chat_state()
                     st.rerun()
 
-                active_session_id = st.session_state.get(
-                    ACTIVE_SESSION_KEY
-                )
-
-                selector_version = st.session_state.get(
-                    SELECTOR_VERSION_KEY,
-                    0,
-                )
-
+                active_session_id = st.session_state.get(ACTIVE_SESSION_KEY)
+                selector_version = st.session_state.get(SELECTOR_VERSION_KEY, 0)
                 selector_key = (
-                    f"toeic_tutor_session_selector_"
-                    f"{total_sessions}_{selector_version}"
+                    f"toeic_tutor_session_selector_{total_sessions}_{selector_version}"
                 )
 
-                options: list[int | None] = (
-                    [None] + session_ids
+                options: list[int | None] = [None] + session_ids
+                default_index = (
+                    options.index(active_session_id)
+                    if active_session_id in session_ids
+                    else 0
                 )
-
-                if active_session_id in session_ids:
-                    default_index = options.index(
-                        active_session_id
-                    )
-                else:
-                    default_index = 0
 
                 selected_session_id = st.selectbox(
                     "Chọn hội thoại",
                     options=options,
                     index=default_index,
-                    format_func=lambda value: _session_label(
-                        value,
-                        session_labels,
-                    ),
+                    format_func=lambda value: _session_label(value, session_labels),
                     key=selector_key,
                     disabled=not session_ids,
                 )
 
-                st.caption(
-                    f"Tổng số hội thoại: {total_sessions}"
+                st.caption(f"Tổng số hội thoại: {total_sessions}")
+                st.divider()
+
+                require_hitl = st.toggle(
+                    "Xác nhận trước khi AI ghi dữ liệu",
+                    value=st.session_state.get(HITL_TOGGLE_KEY, True),
+                    key=HITL_TOGGLE_KEY,
+                    help=(
+                        "Khi bật, các hành động ghi (lưu từ vựng, đổi mục tiêu, tối ưu lộ trình) "
+                        "sẽ hiện thẻ xem trước để bạn bấm xác nhận."
+                    ),
                 )
 
-            # -----------------------------------------
             # 3. Load selected conversation if changed
-            # -----------------------------------------
-
-            active_session_id = st.session_state.get(
-                ACTIVE_SESSION_KEY
-            )
-
+            active_session_id = st.session_state.get(ACTIVE_SESSION_KEY)
             if selected_session_id != active_session_id:
                 if selected_session_id is None:
                     st.session_state[ACTIVE_SESSION_KEY] = None
                     st.session_state[MESSAGES_KEY] = []
-
                 else:
-                    detail = client.get_session(
-                        selected_session_id
-                    )
+                    detail = client.get_session(selected_session_id)
+                    st.session_state[ACTIVE_SESSION_KEY] = detail["id"]
+                    st.session_state[MESSAGES_KEY] = detail["messages"]
 
-                    st.session_state[ACTIVE_SESSION_KEY] = (
-                        detail["id"]
-                    )
-
-                    st.session_state[MESSAGES_KEY] = (
-                        detail["messages"]
-                    )
-
-            # -----------------------------------------
             # 4. Display conversation
-            # -----------------------------------------
-
             with chat_col:
-                current_session_id = st.session_state.get(
-                    ACTIVE_SESSION_KEY
-                )
-
+                current_session_id = st.session_state.get(ACTIVE_SESSION_KEY)
                 if current_session_id is not None:
                     current_title = session_labels.get(
                         current_session_id,
                         "Hội thoại TOEIC",
                     )
-
-                    st.subheader(
-                        current_title.split(" · ")[0]
-                    )
+                    st.subheader(current_title.split(" · ")[0])
                 else:
                     st.subheader("Hội thoại mới")
 
-                messages = st.session_state.get(
-                    MESSAGES_KEY,
-                    [],
-                )
+                messages = st.session_state.get(MESSAGES_KEY, [])
+                traces_by_msg = st.session_state.get(TRACES_BY_MSG_KEY, {})
+                _render_messages(messages, traces_by_msg)
 
-                _render_messages(messages)
+                # Human-in-the-loop pending confirmations
+                _render_pending_actions(client, current_session_id)
 
-            # -----------------------------------------
             # 5. Prevent answer leakage during a quiz
-            # -----------------------------------------
-
-            active_quiz = st.session_state.get(
-                ACTIVE_QUIZ_KEY
-            )
-
+            active_quiz = st.session_state.get(ACTIVE_QUIZ_KEY)
             quiz_in_progress = (
                 isinstance(active_quiz, dict)
                 and active_quiz.get("status") == "in_progress"
@@ -283,11 +346,9 @@ def render_tutor_interface(
                 )
                 return
 
-            # -----------------------------------------
-            # 6. Quick Action Prompts (Agent Showcase) & Chat input
-            # -----------------------------------------
+            # 6. Quick Action Prompts & Chat input
+            quick_prompt: str | None = st.session_state.pop(PENDING_PROMPT_KEY, None)
 
-            quick_prompt: str | None = None
             st.caption("Tác vụ nhanh với AI Agent:")
             qa_cols = st.columns(4)
             quick_actions = [
@@ -323,39 +384,63 @@ def render_tutor_interface(
             prompt = quick_prompt or typed_prompt
 
             if prompt:
-                current_session_id = st.session_state.get(
-                    ACTIVE_SESSION_KEY
-                )
+                current_session_id = st.session_state.get(ACTIVE_SESSION_KEY)
 
-                with st.spinner(
-                    "Gia sư AI đang suy nghĩ..."
-                ):
-                    response = client.send_message(
-                        message=prompt,
-                        chat_session_id=current_session_id,
-                    )
+                with chat_col:
+                    with st.chat_message("user"):
+                        st.markdown(prompt)
 
-                # Save the returned session ID.
-                st.session_state[ACTIVE_SESSION_KEY] = (
-                    response["chat_session_id"]
-                )
+                    with st.chat_message("assistant"):
+                        status_box = st.status(
+                            "AI Agent đang xử lý...",
+                            expanded=True,
+                        )
+                        done_payload: dict[str, Any] = {}
 
-                # Add the user and assistant messages.
-                updated_messages = list(
-                    st.session_state.get(MESSAGES_KEY, [])
-                )
+                        def _token_stream():
+                            nonlocal done_payload
+                            for event in client.stream_message(
+                                message=prompt,
+                                chat_session_id=current_session_id,
+                                require_action_confirmation=require_hitl,
+                            ):
+                                ev_type = event.get("type")
+                                if ev_type == "status":
+                                    status_box.update(
+                                        label=event.get("message", "AI Agent đang xử lý..."),
+                                        state="running",
+                                    )
+                                elif ev_type == "tool_call":
+                                    kind = "Action" if event.get("is_action") else "Read"
+                                    status_box.write(
+                                        f"Vòng {event.get('round', 1)} · `{event.get('tool', '')}` "
+                                        f"({kind}): {event.get('summary', '')}"
+                                    )
+                                elif ev_type == "token":
+                                    yield event.get("text", "")
+                                elif ev_type == "done":
+                                    done_payload = event
+                            status_box.update(
+                                label="AI Agent đã hoàn tất",
+                                state="complete",
+                                expanded=False,
+                            )
 
-                updated_messages.append(
-                    response["user_message"]
-                )
+                        st.write_stream(_token_stream())
 
-                updated_messages.append(
-                    response["assistant_message"]
-                )
+                if done_payload:
+                    st.session_state[ACTIVE_SESSION_KEY] = done_payload["chat_session_id"]
 
-                st.session_state[MESSAGES_KEY] = (
-                    updated_messages
-                )
+                    updated_messages = list(st.session_state.get(MESSAGES_KEY, []))
+                    updated_messages.append(done_payload["user_message"])
+                    updated_messages.append(done_payload["assistant_message"])
+                    st.session_state[MESSAGES_KEY] = updated_messages
+
+                    traces = dict(st.session_state.get(TRACES_BY_MSG_KEY, {}))
+                    asst_id = str(done_payload["assistant_message"]["id"])
+                    if done_payload.get("tool_trace"):
+                        traces[asst_id] = done_payload["tool_trace"]
+                    st.session_state[TRACES_BY_MSG_KEY] = traces
 
                 st.rerun()
 
