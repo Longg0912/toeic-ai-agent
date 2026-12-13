@@ -372,23 +372,6 @@ def chat_with_tutor(
     the backend using the authenticated student_id.
     """
 
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-
-    model = os.getenv(
-        "GEMINI_MODEL",
-        DEFAULT_GEMINI_MODEL,
-    ).strip()
-
-    if not api_key:
-        raise GeminiConfigurationError(
-            "GEMINI_API_KEY is not configured."
-        )
-
-    if not model:
-        raise GeminiConfigurationError(
-            "GEMINI_MODEL is not configured."
-        )
-
     if not messages:
         raise ValueError(
             "Conversation must contain at least one message."
@@ -431,6 +414,23 @@ def chat_with_tutor(
                     )
                 ],
             )
+        )
+
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+
+    model = os.getenv(
+        "GEMINI_MODEL",
+        DEFAULT_GEMINI_MODEL,
+    ).strip()
+
+    if not api_key:
+        raise GeminiConfigurationError(
+            "GEMINI_API_KEY is not configured."
+        )
+
+    if not model:
+        raise GeminiConfigurationError(
+            "GEMINI_MODEL is not configured."
         )
 
     config_arguments = {
@@ -662,13 +662,6 @@ def stream_chat_with_tutor(
         create_pending_action,
     )
 
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip()
-
-    if not api_key:
-        raise GeminiConfigurationError("GEMINI_API_KEY is not configured.")
-    if not model:
-        raise GeminiConfigurationError("GEMINI_MODEL is not configured.")
     if not messages:
         raise ValueError("Conversation must contain at least one message.")
 
@@ -688,6 +681,14 @@ def stream_chat_with_tutor(
                 parts=[types.Part.from_text(text=content.strip())],
             )
         )
+
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip()
+
+    if not api_key:
+        raise GeminiConfigurationError("GEMINI_API_KEY is not configured.")
+    if not model:
+        raise GeminiConfigurationError("GEMINI_MODEL is not configured.")
 
     tool_config = types.GenerateContentConfig(
         system_instruction=CHAT_SYSTEM_INSTRUCTION,

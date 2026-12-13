@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.app.api.auth_deps import get_current_user
+from backend.app.security.rate_limit import enforce_ai_rate_and_quota
 from backend.app.api.deps import get_db
 from backend.app.db.models import ChatMessage, ChatSession, User
 from backend.app.schemas.tutor import (
@@ -92,6 +93,8 @@ def send_chat_message(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> TutorChatResponse:
     """Send a message and save the user/assistant message pair."""
+
+    enforce_ai_rate_and_quota(current_user.id)
 
     chat_session: ChatSession | None = None
     history: list[ChatMessage] = []
@@ -367,6 +370,8 @@ def stream_chat_message(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> StreamingResponse:
     """Stream SSE events: status, tool_call, pending_action, token, and done."""
+
+    enforce_ai_rate_and_quota(current_user.id)
 
     chat_session: ChatSession | None = None
     history: list[ChatMessage] = []

@@ -853,13 +853,20 @@ def _render_result(
 
     col1.metric("Số câu đúng", f"{correct}/{total}")
     col2.metric("Độ chính xác", f"{accuracy:.2f}%")
-    col3.metric("Điểm Reading ước tính", f"{est_score}/495")
+    col3.metric(
+        "Điểm Reading ước lượng",
+        f"{est_score} (±{score_info['margin_of_error']})",
+        help=f"Khoảng ước lượng heuristic: {score_info['score_range_label']}/495 (mang tính tham khảo).",
+    )
     col4.metric("Mức trình độ", score_info["band_label"])
 
     calibration_note = (
-        "Quy đổi theo bài thi Full Test 100 câu."
+        f"Ước lượng heuristic từ Full Test 100 câu (khoảng {score_info['score_range_label']}/495)."
         if score_info["is_full_test_calibration"]
-        else f"Quy đổi ước tính từ bài {total} câu (đã trả lời {answered}/{total})."
+        else (
+            f"Ước lượng heuristic tham khảo từ {total} câu "
+            f"(khoảng {score_info['score_range_label']}/495 · đã trả lời {answered}/{total})."
+        )
     )
     st.caption(f"Mã bài luyện: {result['session_id']} · {calibration_note}")
 

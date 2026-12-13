@@ -8,6 +8,7 @@ from datetime import date, datetime
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
+from backend.app.services.student_model import get_student_weak_skills
 from backend.app.db.models import (
     Attempt,
     QuestionSkill,
@@ -48,64 +49,9 @@ def get_weak_skill_ids(
     db: Session,
     student_id: int,
 ) -> list[int]:
-    """Return weak skill IDs ordered by first-attempt error rate.
-
-    A skill must have at least two first attempts and at least one
-    incorrect first attempt to qualify.
-    Only records belonging to the requested student are considered.
-    """
-
-    incorrect_count = func.sum(
-        case(
-            (Attempt.is_correct.is_(False), 1),
-            else_=0,
-        )
-    )
-
-    attempt_count = func.count(Attempt.id)
-
-    error_rate = incorrect_count * 1.0 / attempt_count
-
-    statement = (
-        select(Skill.id)
-        .select_from(Attempt)
-        .join(
-            QuizItem,
-            QuizItem.id == Attempt.quiz_item_id,
-        )
-        .join(
-            QuizSession,
-            QuizSession.id == QuizItem.quiz_session_id,
-        )
-        .join(
-            QuestionSkill,
-            QuestionSkill.question_id == QuizItem.question_id,
-        )
-        .join(
-            Skill,
-            Skill.id == QuestionSkill.skill_id,
-        )
-        .where(
-            Attempt.user_id == student_id,
-            QuizSession.user_id == student_id,
-            Attempt.attempt_number == 1,
-        )
-        .group_by(
-            Skill.id,
-            Skill.name,
-        )
-        .having(
-            attempt_count >= 2,
-            incorrect_count > 0,
-        )
-        .order_by(
-            error_rate.desc(),
-            attempt_count.desc(),
-            Skill.name.asc(),
-        )
-    )
-
-    return list(db.scalars(statement).all())
+    """Return weak skill IDs ordered by Bayesian smoothed first-attempt error rate."""
+    stats = get_student_weak_skills(db, student_id)
+    return [stat.skill_id for stat in stats]
 
 
 def _validate_adaptive_input(

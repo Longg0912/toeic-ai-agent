@@ -97,7 +97,9 @@ def test_generate_missing_part5_questions_persists_valid_items():
     saved = db.scalars(select(Question)).all()
     assert len(saved) == 2
     assert all(q.source_type == "ai_generated" for q in saved)
-    assert all(q.review_status == "approved" for q in saved)
+    assert all(q.review_status == "pending_review" for q in saved)
+    assert all(q.visibility == "public" for q in saved)
+    assert all(q.owner_user_id is None for q in saved)
     assert all(len(q.options) == 4 for q in saved)
     assert all(len(q.skill_links) == 1 for q in saved)
     db.close()

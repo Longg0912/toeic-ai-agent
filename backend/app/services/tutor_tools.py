@@ -34,6 +34,9 @@ from backend.app.services.vocab_service import (
     VocabDuplicateError,
     create_vocab_card,
 )
+from backend.app.services.student_model import (
+    get_student_weak_skills,
+)
 from backend.app.services.retrieval_service import (
     RetrievalService,
     RetrievalServiceError,
@@ -299,90 +302,25 @@ def _get_weak_skills(
 
     limit = arguments.get("limit", 5)
 
-    incorrect_count = func.sum(
-        case(
-            (Attempt.is_correct.is_(False), 1),
-            else_=0,
-        )
+    stats = get_student_weak_skills(
+        db,
+        student_id,
+        limit=limit,
     )
 
-    attempt_count = func.count(Attempt.id)
-
-    error_rate = (
-        incorrect_count * 1.0 / attempt_count
-    )
-
-    statement = (
-        select(
-            Skill.code.label("skill_code"),
-            Skill.name.label("skill_name"),
-            Skill.category.label("category"),
-            attempt_count.label("attempt_count"),
-            incorrect_count.label("incorrect_count"),
-        )
-        .select_from(Attempt)
-        .join(
-            QuizItem,
-            QuizItem.id == Attempt.quiz_item_id,
-        )
-        .join(
-            QuizSession,
-            QuizSession.id == QuizItem.quiz_session_id,
-        )
-        .join(
-            QuestionSkill,
-            QuestionSkill.question_id == QuizItem.question_id,
-        )
-        .join(
-            Skill,
-            Skill.id == QuestionSkill.skill_id,
-        )
-        .where(
-            Attempt.user_id == student_id,
-            QuizSession.user_id == student_id,
-            Attempt.attempt_number == 1,
-        )
-        .group_by(
-            Skill.id,
-            Skill.code,
-            Skill.name,
-            Skill.category,
-        )
-        .having(
-            attempt_count >= 2,
-            incorrect_count > 0,
-        )
-        .order_by(
-            error_rate.desc(),
-            attempt_count.desc(),
-            Skill.name.asc(),
-        )
-        .limit(limit)
-    )
-
-    rows = db.execute(statement).all()
-
-    weak_skills = []
-
-    for row in rows:
-        total = int(row.attempt_count)
-        incorrect = int(row.incorrect_count or 0)
-        correct = total - incorrect
-
-        weak_skills.append(
-            {
-                "skill_code": row.skill_code,
-                "skill_name": row.skill_name,
-                "category": row.category,
-                "attempt_count": total,
-                "incorrect_count": incorrect,
-                "correct_count": correct,
-                "accuracy_percent": round(
-                    correct / total * 100,
-                    1,
-                ),
-            }
-        )
+    weak_skills = [
+        {
+            "skill_code": stat.skill_code,
+            "skill_name": stat.skill_name,
+            "category": stat.category,
+            "attempt_count": stat.attempt_count,
+            "incorrect_count": stat.incorrect_count,
+            "correct_count": stat.correct_count,
+            "accuracy_percent": stat.accuracy_percent,
+            "smoothed_error_rate": stat.smoothed_error_rate,
+        }
+        for stat in stats
+    ]
 
     return {
         "has_data": bool(weak_skills),
@@ -663,79 +601,12 @@ def _recommend_questions(
         )
 
     # ---------------------------------------------------------------
-    # 1. Identify weak skills from first attempts only.
-    # A skill needs at least two first attempts and at least one error.
+    # 1. Identify weak skills via the unified Bayesian StudentModel.
     # ---------------------------------------------------------------
 
-    incorrect_count = func.sum(
-        case(
-            (Attempt.is_correct.is_(False), 1),
-            else_=0,
-        )
-    )
-
-    attempt_count = func.count(Attempt.id)
-
-    error_rate = incorrect_count * 1.0 / attempt_count
-
-    weak_skill_statement = (
-        select(
-            Skill.id,
-            Skill.code,
-            Skill.name,
-            attempt_count.label("attempt_count"),
-            incorrect_count.label("incorrect_count"),
-        )
-        .select_from(Attempt)
-        .join(
-            QuizItem,
-            QuizItem.id == Attempt.quiz_item_id,
-        )
-        .join(
-            QuizSession,
-            QuizSession.id == QuizItem.quiz_session_id,
-        )
-        .join(
-            QuestionSkill,
-            QuestionSkill.question_id == QuizItem.question_id,
-        )
-        .join(
-            Skill,
-            Skill.id == QuestionSkill.skill_id,
-        )
-        .where(
-            Attempt.user_id == student_id,
-            QuizSession.user_id == student_id,
-            Attempt.attempt_number == 1,
-        )
-        .group_by(
-            Skill.id,
-            Skill.code,
-            Skill.name,
-        )
-        .having(
-            attempt_count >= 2,
-            incorrect_count > 0,
-        )
-        .order_by(
-            error_rate.desc(),
-            attempt_count.desc(),
-            Skill.name.asc(),
-        )
-        .limit(5)
-    )
-
-    weak_skill_rows = db.execute(
-        weak_skill_statement
-    ).all()
-
-    weak_skill_ids = [
-        row.id for row in weak_skill_rows
-    ]
-
-    weak_skill_codes = [
-        row.code for row in weak_skill_rows
-    ]
+    weak_stats = get_student_weak_skills(db, student_id, limit=5)
+    weak_skill_ids = [stat.skill_id for stat in weak_stats]
+    weak_skill_codes = [stat.skill_code for stat in weak_stats]
 
     # ---------------------------------------------------------------
     # 2. Exclude questions the student has already attempted.

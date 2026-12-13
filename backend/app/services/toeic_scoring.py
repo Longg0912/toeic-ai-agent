@@ -1,11 +1,17 @@
-"""ETS-calibrated TOEIC Reading scaled score estimator (5 - 495)."""
+"""Heuristic TOEIC Reading scaled score estimator (5 - 495) with confidence interval.
+
+Note: Official ETS TOEIC scores use proprietary Item Response Theory (IRT) equating
+tables per test form. This module provides a transparent piecewise heuristic estimate
+together with a sample-size-aware uncertainty margin (wider for short quizzes, narrower
+for 100-question Full Reading Tests).
+"""
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
-# Piecewise anchor points: (accuracy_percent, scaled_reading_score)
-# Calibrated to typical ETS TOEIC Reading conversion curves (100 questions -> 5..495).
+# Piecewise heuristic conversion curve: (accuracy_percent, estimated_reading_score)
 _READING_SCORE_CURVE: tuple[tuple[float, int], ...] = (
     (0.0, 5),
     (10.0, 15),
@@ -30,7 +36,7 @@ def _round_to_nearest_5(value: float) -> int:
 
 
 def estimate_reading_score_from_accuracy(accuracy_percent: float) -> int:
-    """Convert accuracy percentage (0..100) into a TOEIC Reading score (5..495)."""
+    """Convert accuracy percentage (0..100) into a heuristic TOEIC Reading score (5..495)."""
     pct = max(0.0, min(100.0, float(accuracy_percent)))
 
     for idx in range(len(_READING_SCORE_CURVE) - 1):
@@ -44,6 +50,17 @@ def estimate_reading_score_from_accuracy(accuracy_percent: float) -> int:
             return _round_to_nearest_5(interpolated)
 
     return 495
+
+
+def _estimate_margin_of_error(total_questions: int) -> int:
+    """Compute a conservative score uncertainty margin (+/- points, multiple of 5)."""
+    if total_questions <= 0:
+        return 100
+    # ~1.5 standard errors of a binomial proportion mapped to the 490-point scale,
+    # floored at +/-20 for 100-question Full Tests to reflect form-equating variance.
+    raw_margin = 1.5 * math.sqrt(0.25 / total_questions) * 490.0
+    margin = max(20, int(round(raw_margin / 5.0) * 5))
+    return min(100, margin)
 
 
 def reading_cefr_band(reading_score: int) -> tuple[str, str]:
@@ -63,10 +80,14 @@ def estimate_toeic_reading_score(
     correct_count: int,
     total_questions: int,
 ) -> dict[str, Any]:
-    """Estimate TOEIC Reading scaled score (5..495) and CEFR band."""
+    """Estimate heuristic TOEIC Reading score (5..495), confidence interval, and CEFR band."""
     if total_questions <= 0:
         return {
             "estimated_reading_score": 5,
+            "score_min": 5,
+            "score_max": 105,
+            "margin_of_error": 100,
+            "score_range_label": "5–105",
             "max_reading_score": 495,
             "accuracy_percent": 0.0,
             "cefr_level": "A1",
@@ -77,10 +98,17 @@ def estimate_toeic_reading_score(
     clamped_correct = max(0, min(correct_count, total_questions))
     accuracy = round(clamped_correct / total_questions * 100.0, 2)
     score = estimate_reading_score_from_accuracy(accuracy)
+    margin = _estimate_margin_of_error(total_questions)
+    score_min = max(5, score - margin)
+    score_max = min(495, score + margin)
     cefr, band = reading_cefr_band(score)
 
     return {
         "estimated_reading_score": score,
+        "score_min": score_min,
+        "score_max": score_max,
+        "margin_of_error": margin,
+        "score_range_label": f"{score_min}–{score_max}",
         "max_reading_score": 495,
         "accuracy_percent": accuracy,
         "cefr_level": cefr,

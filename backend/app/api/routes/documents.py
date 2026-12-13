@@ -23,6 +23,7 @@ from backend.app.api.auth_deps import get_current_user
 from backend.app.api.deps import get_db
 from backend.app.db.models import User
 from backend.app.services.personal_rag_service import (
+    MAX_UPLOAD_BYTES,
     PersonalDocumentDuplicateError,
     PersonalDocumentNotFoundError,
     PersonalDocumentValidationError,
@@ -104,19 +105,41 @@ def read_personal_documents(
     )
 
 
+UPLOAD_READ_CHUNK_BYTES = 64 * 1024  # 64 KB streaming chunks
+
+
+def _read_bounded_upload(upload: UploadFile, max_bytes: int) -> bytes:
+    """Stream-read an uploaded file with a strict memory cap."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = upload.file.read(UPLOAD_READ_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail="Kích thước tệp vượt quá giới hạn tối đa 10 MB.",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 @router.post(
     "/upload",
     response_model=PersonalDocumentPublic,
     status_code=status.HTTP_201_CREATED,
     summary="Upload and index a personal study document (PDF, DOCX, TXT, MD, HTML)",
 )
-async def upload_personal_document_endpoint(
+def upload_personal_document_endpoint(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
     file: UploadFile = File(...),
     title: Annotated[str | None, Form()] = None,
 ) -> PersonalDocumentPublic:
-    file_bytes = await file.read()
+    """Runs synchronously in FastAPI's worker threadpool so parsing never blocks the event loop."""
+    file_bytes = _read_bounded_upload(file, MAX_UPLOAD_BYTES)
     try:
         doc = upload_and_index_personal_document(
             db,

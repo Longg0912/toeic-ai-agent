@@ -5,7 +5,10 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
+import io
+import os
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +24,97 @@ from backend.app.services.document_processing import (
     process_document,
 )
 
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB per file
+MAX_PERSONAL_DOCUMENTS_PER_USER = 30
+MAX_PERSONAL_STORAGE_BYTES_PER_USER = 50 * 1024 * 1024  # 50 MB total per user
+MAX_DOCX_ZIP_ENTRIES = 500
+MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB uncompressed cap
+MAX_DOCX_COMPRESSION_RATIO = 100.0
 EXTENSION_TO_TYPE = {ext: doc_type for doc_type, ext in SUPPORTED_EXTENSIONS.items()}
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _validate_docx_zip_safety(file_bytes: bytes) -> None:
+    """Inspect DOCX archive metadata before extraction to block zip bombs."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_DOCX_ZIP_ENTRIES:
+                raise PersonalDocumentValidationError(
+                    "Tệp DOCX chứa quá nhiều thành phần lồng nhau và bị từ chối vì lý do bảo mật."
+                )
+
+            total_uncompressed = 0
+            total_compressed = 0
+            for info in infos:
+                if info.file_size < 0 or info.compress_size < 0:
+                    raise PersonalDocumentValidationError("Tệp DOCX có cấu trúc nén không hợp lệ.")
+                total_uncompressed += info.file_size
+                total_compressed += info.compress_size
+                if total_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
+                    raise PersonalDocumentValidationError(
+                        "Tệp DOCX vượt quá giới hạn giải nén an toàn (50 MB)."
+                    )
+
+            if total_compressed > 0 and (total_uncompressed / total_compressed) > MAX_DOCX_COMPRESSION_RATIO:
+                raise PersonalDocumentValidationError(
+                    "Tệp DOCX có tỷ lệ nén bất thường (nghi ngờ zip bomb) và đã bị từ chối."
+                )
+    except PersonalDocumentValidationError:
+        raise
+    except zipfile.BadZipFile:
+        raise PersonalDocumentValidationError(
+            "Tệp DOCX không đúng định dạng hoặc bị hỏng."
+        ) from None
+
+
+def _check_user_storage_quota(
+    session: Session,
+    *,
+    user_id: int,
+    incoming_bytes: int,
+    data_root: Path,
+) -> None:
+    """Enforce per-user document count and cumulative disk storage quotas."""
+    max_docs = _env_int("MAX_PERSONAL_DOCUMENTS_PER_USER", MAX_PERSONAL_DOCUMENTS_PER_USER)
+    max_bytes = _env_int(
+        "MAX_PERSONAL_STORAGE_BYTES_PER_USER",
+        MAX_PERSONAL_STORAGE_BYTES_PER_USER,
+    )
+
+    docs = session.scalars(
+        select(Document).where(Document.owner_user_id == user_id)
+    ).all()
+
+    if len(docs) >= max_docs:
+        raise PersonalDocumentValidationError(
+            f"Bạn đã đạt giới hạn tối đa {max_docs} tài liệu cá nhân. "
+            "Hãy xóa bớt tài liệu cũ trước khi tải lên."
+        )
+
+    used_bytes = 0
+    for doc in docs:
+        try:
+            p = (data_root / Path(doc.storage_path)).resolve()
+            if p.is_relative_to(data_root) and p.is_file():
+                used_bytes += p.stat().st_size
+        except OSError:
+            continue
+
+    if used_bytes + incoming_bytes > max_bytes:
+        limit_mb = round(max_bytes / (1024 * 1024), 1)
+        raise PersonalDocumentValidationError(
+            f"Tổng dung lượng kho tài liệu cá nhân vượt quá giới hạn {limit_mb} MB."
+        )
 
 
 class PersonalDocumentError(Exception):
@@ -165,6 +257,17 @@ def upload_and_index_personal_document(
             "Kích thước tệp vượt quá giới hạn 10 MB."
         )
 
+    if doc_type == "docx":
+        _validate_docx_zip_safety(file_bytes)
+
+    data_root = Path(data_dir).resolve()
+    _check_user_storage_quota(
+        session,
+        user_id=user_id,
+        incoming_bytes=len(file_bytes),
+        data_root=data_root,
+    )
+
     content_hash = hashlib.sha256(file_bytes).hexdigest()
 
     existing = session.scalar(
@@ -183,7 +286,6 @@ def upload_and_index_personal_document(
     doc_title = doc_title[:255]
 
     relative_path = Path("personal_documents") / f"user_{user_id}" / f"{uuid.uuid4().hex[:12]}_{safe_name}"
-    data_root = Path(data_dir).resolve()
     full_path = (data_root / relative_path).resolve()
     if not full_path.is_relative_to(data_root):
         raise PersonalDocumentValidationError("Đường dẫn lưu trữ không hợp lệ.")
@@ -239,7 +341,7 @@ def upload_and_index_personal_document(
     indexed_doc = session.get(Document, document.id)
     assert indexed_doc is not None
     indexed_doc.processing_status = "indexed"
-    indexed_doc.embedding_model = "lexical-bm25-v1"
+    indexed_doc.embedding_model = "lexical-keyword-v1"
     indexed_doc.processing_error = None
     session.commit()
     session.refresh(indexed_doc)

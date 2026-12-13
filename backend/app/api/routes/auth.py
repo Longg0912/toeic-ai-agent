@@ -14,6 +14,7 @@ from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    Request,
     Response,
     status,
 )
@@ -30,6 +31,10 @@ from backend.app.schemas.auth import (
 from backend.app.schemas.login import (
     TokenResponse,
     UserLoginRequest,
+)
+from backend.app.security.rate_limit import (
+    enforce_login_rate_limit,
+    enforce_reset_rate_limit,
 )
 from backend.app.services.authentication import (
     InvalidCredentialsError,
@@ -108,10 +113,13 @@ def register_user(
 )
 def login_endpoint(
     login_data: UserLoginRequest,
+    request: Request,
     response: Response,
     db: Annotated[Session, Depends(get_db)],
 ) -> TokenResponse:
     """Authenticate a student and return a signed JWT."""
+
+    enforce_login_rate_limit(request, str(login_data.email))
 
     try:
         token_response = login_user(
@@ -164,9 +172,12 @@ def read_current_user(
 )
 def forgot_password_endpoint(
     payload: ForgotPasswordRequest,
+    request: Request,
     db: Annotated[Session, Depends(get_db)],
 ) -> ForgotPasswordResponse:
     """Generate a 6-digit reset code and deliver it via SMTP email."""
+
+    enforce_reset_rate_limit(request, str(payload.email), action="forgot")
 
     code = create_password_reset_code(
         session=db,
@@ -206,9 +217,12 @@ def forgot_password_endpoint(
 )
 def reset_password_endpoint(
     payload: ResetPasswordRequest,
+    request: Request,
     db: Annotated[Session, Depends(get_db)],
 ) -> ResetPasswordResponse:
     """Verify the reset code and update the account password."""
+
+    enforce_reset_rate_limit(request, str(payload.email), action="reset")
 
     try:
         reset_user_password(

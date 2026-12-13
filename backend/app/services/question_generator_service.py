@@ -104,12 +104,23 @@ def _validate_generated_item(item: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(raw_options, dict) or set(raw_options.keys()) != set(OPTION_KEYS):
         return None
 
+    # Require a single clear blank placeholder in Part 5 sentences
+    if "___" not in content:
+        return None
+
     options: dict[str, str] = {}
+    normalized_options: set[str] = set()
     for key in OPTION_KEYS:
         val = raw_options.get(key)
         if not isinstance(val, str) or not val.strip():
             return None
-        options[key] = val.strip()
+        cleaned_val = val.strip()
+        norm_val = _normalize_text(cleaned_val)
+        if norm_val in normalized_options:
+            # Reject questions with duplicate answer choices
+            return None
+        normalized_options.add(norm_val)
+        options[key] = cleaned_val
 
     correct_key = str(item.get("correct_option_key") or "").strip().upper()
     if correct_key not in OPTION_KEYS:
@@ -198,6 +209,7 @@ def generate_missing_part5_questions(
     *,
     needed_count: int,
     skill_code: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[Question]:
     """Generate and persist missing TOEIC Part 5 questions using Gemini.
 
@@ -258,11 +270,15 @@ def generate_missing_part5_questions(
             correct_option_key=item["correct_option_key"],
             difficulty=item["difficulty"],
             explanation=item["explanation"],
-            review_status="approved",
+            review_status="pending_review",
             source_type="ai_generated",
             source_name="gemini-auto-generator",
             usage_permission_status="granted",
-            visibility="public",
+            # Respect DB CHECK constraint ck_questions_private_owner:
+            # private questions must have an owner_user_id; unowned questions stay
+            # hidden from students via review_status="pending_review" until admin approval.
+            visibility="private" if owner_user_id is not None else "public",
+            owner_user_id=owner_user_id,
             content_hash=c_hash,
             options=[
                 QuestionOption(

@@ -138,9 +138,12 @@ def _render_overview(data: dict[str, Any]) -> None:
     if answered_q > 0:
         est = estimate_toeic_reading_score(correct_q, answered_q)
         col4.metric(
-            "Điểm Reading ước tính",
-            f'{est["estimated_reading_score"]}/495',
-            help=f'Ước tính theo thang điểm TOEIC Reading ({est["band_label"]}).',
+            "Điểm Reading ước lượng",
+            f'{est["estimated_reading_score"]} (±{est["margin_of_error"]})',
+            help=(
+                f'Khoảng ước lượng heuristic: {est["score_range_label"]}/495 '
+                f'({est["band_label"]}). Mang tính tham khảo.'
+            ),
         )
     else:
         col4.metric("Điểm Reading ước tính", "Chưa có")

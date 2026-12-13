@@ -13,6 +13,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from backend.app.api.auth_deps import get_current_user
+from backend.app.security.rate_limit import enforce_ai_rate_and_quota
 from backend.app.api.deps import get_db
 from backend.app.db.models import (
     Question,
@@ -54,6 +55,8 @@ def explain_question(
 
     The official answer key is always retrieved from the database.
     """
+
+    enforce_ai_rate_and_quota(current_user.id)
 
     # Public questions must be approved and permitted.
     public_question_filter = and_(
