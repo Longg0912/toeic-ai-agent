@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import time
 from typing import Any
 
@@ -436,3 +438,57 @@ def review_vocab_card(
         {"id": card_id},
     ).fetchone()
     return _row_to_dict(updated, current_time)
+
+
+def export_vocab_anki_csv(
+    session: Session,
+    *,
+    user_id: int,
+    status_filter: str = "all",
+    now: float | None = None,
+) -> bytes:
+    """Export the authenticated user's vocabulary notebook as an Anki-ready UTF-8 CSV."""
+    data = list_vocab_cards(
+        session,
+        user_id=user_id,
+        status_filter=status_filter,
+        limit=5000,
+        now=now,
+    )
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(["Front", "Back", "Tags"])
+
+    for card in data["items"]:
+        front_parts = [card["word"]]
+        meta = [
+            p
+            for p in (card.get("part_of_speech"), card.get("phonetic"))
+            if p
+        ]
+        if meta:
+            front_parts.append(f"({' · '.join(meta)})")
+        front = " ".join(front_parts)
+
+        back_lines = [card["meaning"]]
+        if card.get("example"):
+            back_lines.append(f"Ví dụ: {card['example']}")
+        if card.get("note"):
+            back_lines.append(f"Ghi chú: {card['note']}")
+        back = "\n".join(back_lines)
+
+        tags = ["toeic_srs"]
+        if card.get("part_of_speech"):
+            tags.append(str(card["part_of_speech"]).strip().lower().replace(" ", "_"))
+        if card.get("is_mastered"):
+            tags.append("mastered")
+        elif card.get("is_due"):
+            tags.append("due")
+        else:
+            tags.append("learning")
+
+        writer.writerow([front, back, " ".join(tags)])
+
+    # UTF-8 with BOM so both Anki and Microsoft Excel display Vietnamese cleanly
+    return buffer.getvalue().encode("utf-8-sig")

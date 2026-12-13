@@ -37,6 +37,12 @@ FULL_READING_TEST_DISTRIBUTION: dict[int, int] = {
     7: 54,
 }
 
+MINI_READING_TEST_DISTRIBUTION: dict[int, int] = {
+    5: 8,
+    6: 4,
+    7: 13,
+}
+
 
 class InsufficientQuizQuestionsError(Exception):
     """Raised when the question bank cannot satisfy a quiz request."""
@@ -429,6 +435,30 @@ def create_full_reading_test_for_user(
     all_questions: list[Question] = []
 
     for part, count in FULL_READING_TEST_DISTRIBUTION.items():
+        part_questions = _select_questions_for_part(
+            db,
+            user_id=user_id,
+            part=part,
+            question_count=count,
+        )
+        all_questions.extend(part_questions)
+
+    return _persist_quiz_session(
+        db,
+        user_id=user_id,
+        questions=all_questions,
+    )
+
+
+def create_mini_reading_test_for_user(
+    db: Session,
+    *,
+    user_id: int,
+) -> QuizSessionCreateResponse:
+    """Create a 25-question TOEIC Reading Mini Test (8 P5 + 4 P6 + 13 P7)."""
+    all_questions: list[Question] = []
+
+    for part, count in MINI_READING_TEST_DISTRIBUTION.items():
         part_questions = _select_questions_for_part(
             db,
             user_id=user_id,

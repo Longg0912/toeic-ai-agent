@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -13,6 +13,9 @@ from backend.app.db.models import User
 from backend.app.services.mistake_service import (
     NoMistakesAvailableError,
     create_mistake_drill_session,
+    export_mistakes_docx,
+    export_mistakes_html,
+    export_mistakes_markdown,
     get_mistake_summary,
     list_user_mistakes,
 )
@@ -155,3 +158,65 @@ def start_mistake_drill(
         ) from None
 
     return MistakeDrillCreateResponse(**data)
+
+
+@router.get(
+    "/export",
+    summary="Export the current user's Mistake Notebook as DOCX, printable HTML (PDF), or Markdown",
+)
+def export_user_mistakes(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    export_format: Annotated[
+        Literal["docx", "html", "md"],
+        Query(alias="format"),
+    ] = "docx",
+    part: Annotated[int | None, Query(ge=5, le=7)] = None,
+    status_filter: Annotated[
+        Literal["unresolved", "resolved", "all"],
+        Query(alias="status"),
+    ] = "unresolved",
+) -> Response:
+    if export_format == "docx":
+        content = export_mistakes_docx(
+            db,
+            user_id=current_user.id,
+            part=part,
+            status_filter=status_filter,
+        )
+        return Response(
+            content=content,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={
+                "Content-Disposition": 'attachment; filename="toeic_mistake_notebook.docx"'
+            },
+        )
+
+    if export_format == "html":
+        content = export_mistakes_html(
+            db,
+            user_id=current_user.id,
+            part=part,
+            status_filter=status_filter,
+        )
+        return Response(
+            content=content,
+            media_type="text/html; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="toeic_mistake_notebook_print.html"'
+            },
+        )
+
+    content = export_mistakes_markdown(
+        db,
+        user_id=current_user.id,
+        part=part,
+        status_filter=status_filter,
+    )
+    return Response(
+        content=content,
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="toeic_mistake_notebook.md"'
+        },
+    )

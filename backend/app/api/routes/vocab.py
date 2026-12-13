@@ -16,6 +16,7 @@ from backend.app.services.vocab_service import (
     VocabNotFoundError,
     create_vocab_card,
     delete_vocab_card,
+    export_vocab_anki_csv,
     get_review_queue,
     get_vocab_summary,
     list_vocab_cards,
@@ -109,6 +110,32 @@ def read_vocab_review_queue(
 ) -> VocabReviewQueueResponse:
     return VocabReviewQueueResponse(
         **get_review_queue(db, user_id=current_user.id, limit=limit)
+    )
+
+
+@router.get(
+    "/export/anki",
+    summary="Export the current user's vocabulary cards as an Anki-compatible CSV file",
+)
+def export_vocab_anki_endpoint(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    status_filter: Annotated[
+        Literal["all", "due", "learning", "mastered"],
+        Query(alias="status"),
+    ] = "all",
+) -> Response:
+    csv_bytes = export_vocab_anki_csv(
+        db,
+        user_id=current_user.id,
+        status_filter=status_filter,
+    )
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="toeic_vocab_anki.csv"'
+        },
     )
 
 

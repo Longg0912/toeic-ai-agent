@@ -119,6 +119,7 @@ class QuizSessionSubmitResponse(BaseModel):
     answered_count: int
     correct_count: int
     accuracy_percent: float
+    estimated_reading_score: int | None = None
     items: list[QuizSessionSubmitItemPublic]
 
 
@@ -134,6 +135,7 @@ class QuizSessionHistoryItemPublic(BaseModel):
     answered_count: int
     correct_count: int | None = None
     accuracy_percent: float | None = None
+    estimated_reading_score: int | None = None
 
 
 class QuizSessionHistoryListResponse(BaseModel):

@@ -249,6 +249,13 @@ class QuizAPIClient:
             "/quiz-sessions/full-reading-test",
         )
 
+    def create_mini_reading_test(self) -> dict[str, Any]:
+        """Create a 25-question TOEIC Reading Mini Test (20 minutes)."""
+        return self._request(
+            "POST",
+            "/quiz-sessions/mini-reading-test",
+        )
+
     def create_session_for_study_plan_task(
         self,
         plan_id: int,

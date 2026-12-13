@@ -32,7 +32,11 @@ from backend.app.schemas.quiz_sessions import (
 from backend.app.services.quiz_session_service import (
     InsufficientQuizQuestionsError,
     create_full_reading_test_for_user,
+    create_mini_reading_test_for_user,
     create_quiz_session_for_user,
+)
+from backend.app.services.toeic_scoring import (
+    estimate_toeic_reading_score,
 )
 from backend.app.services.study_plan_quiz_service import (
     StudyPlanQuizPlanNotActiveError,
@@ -91,6 +95,34 @@ def create_full_reading_test(
 
     try:
         return create_full_reading_test_for_user(
+            db,
+            user_id=current_user.id,
+        )
+    except InsufficientQuizQuestionsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": str(exc),
+                "requested": exc.requested,
+                "available": exc.available,
+            },
+        ) from exc
+
+
+@router.post(
+    "/quiz-sessions/mini-reading-test",
+    response_model=QuizSessionCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a 25-question TOEIC Reading Mini Test (20 minutes)",
+)
+def create_mini_reading_test(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> QuizSessionCreateResponse:
+    """Create a 25-question Reading Mini Test (8 Part 5 + 4 Part 6 + 13 Part 7)."""
+
+    try:
+        return create_mini_reading_test_for_user(
             db,
             user_id=current_user.id,
         )
@@ -316,6 +348,11 @@ def submit_quiz_session(
 
     total_questions = len(session_items)
 
+    score_info = estimate_toeic_reading_score(
+        correct_count=correct_count,
+        total_questions=total_questions,
+    )
+
     response_data = QuizSessionSubmitResponse(
         session_id=quiz_session.id,
         study_plan_task_id=quiz_session.study_plan_task_id,
@@ -328,6 +365,7 @@ def submit_quiz_session(
             correct_count / total_questions * 100,
             2,
         ),
+        estimated_reading_score=score_info["estimated_reading_score"],
         items=result_items,
     )
 
@@ -386,9 +424,18 @@ def _build_quiz_session_history_item(
             if question_count > 0
             else 0.0
         )
+        estimated_reading_score = (
+            estimate_toeic_reading_score(
+                correct_count=correct_count,
+                total_questions=question_count,
+            )["estimated_reading_score"]
+            if question_count > 0
+            else None
+        )
     else:
         correct_count = None
         accuracy_percent = None
+        estimated_reading_score = None
 
     return QuizSessionHistoryItemPublic(
         id=quiz_session.id,
@@ -400,6 +447,7 @@ def _build_quiz_session_history_item(
         answered_count=answered_count,
         correct_count=correct_count,
         accuracy_percent=accuracy_percent,
+        estimated_reading_score=estimated_reading_score,
     )
 
 

@@ -67,6 +67,42 @@ def _api_request(
         return None, "Phản hồi từ Backend không hợp lệ."
 
 
+def _download_mistake_report(
+    api_base_url: str,
+    *,
+    export_format: str,
+    part: int | None,
+    status_filter: str,
+) -> tuple[bytes | None, str | None]:
+    headers = _auth_headers()
+    if headers is None:
+        return None, "Vui lòng đăng nhập để xuất báo cáo."
+    params: dict[str, Any] = {
+        "format": export_format,
+        "status": status_filter,
+    }
+    if part is not None:
+        params["part"] = part
+
+    try:
+        with httpx.Client(
+            base_url=api_base_url.rstrip("/"),
+            timeout=30.0,
+            trust_env=False,
+        ) as client:
+            response = client.get(
+                "/mistakes/export",
+                params=params,
+                headers={"Authorization": headers["Authorization"]},
+            )
+    except httpx.RequestError:
+        return None, "Không thể kết nối tới FastAPI Backend."
+
+    if response.status_code >= 400:
+        return None, f"Xuất báo cáo thất bại (HTTP {response.status_code})."
+    return response.content, None
+
+
 def _render_passage_box(passage: dict[str, Any] | None) -> None:
     if not isinstance(passage, dict):
         return
@@ -118,6 +154,71 @@ def _render_mistake_list_tab(api_base_url: str) -> None:
         return
 
     st.caption(f"Hiển thị {len(items)} / {data.get('total', len(items))} câu.")
+
+    with st.expander("Xuất báo cáo ôn tập lỗi sai (Word / In PDF / Markdown)", expanded=False):
+        st.caption(
+            "Tải toàn bộ câu hỏi theo bộ lọc hiện tại về máy để in hoặc ôn tập offline."
+        )
+        ex_c1, ex_c2, ex_c3 = st.columns(3)
+        current_part = part_map[part_choice]
+        current_status = status_map[status_choice]
+
+        with ex_c1:
+            docx_bytes, docx_err = _download_mistake_report(
+                api_base_url,
+                export_format="docx",
+                part=current_part,
+                status_filter=current_status,
+            )
+            if docx_err:
+                st.error(docx_err)
+            elif docx_bytes is not None:
+                st.download_button(
+                    "Tải file Word (.docx)",
+                    data=docx_bytes,
+                    file_name="toeic_mistake_notebook.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    key=f"mistake_dl_docx_{current_part}_{current_status}",
+                    use_container_width=True,
+                )
+
+        with ex_c2:
+            html_bytes, html_err = _download_mistake_report(
+                api_base_url,
+                export_format="html",
+                part=current_part,
+                status_filter=current_status,
+            )
+            if html_err:
+                st.error(html_err)
+            elif html_bytes is not None:
+                st.download_button(
+                    "Tải bản in PDF (.html)",
+                    data=html_bytes,
+                    file_name="toeic_mistake_notebook_print.html",
+                    mime="text/html",
+                    key=f"mistake_dl_html_{current_part}_{current_status}",
+                    use_container_width=True,
+                )
+
+        with ex_c3:
+            md_bytes, md_err = _download_mistake_report(
+                api_base_url,
+                export_format="md",
+                part=current_part,
+                status_filter=current_status,
+            )
+            if md_err:
+                st.error(md_err)
+            elif md_bytes is not None:
+                st.download_button(
+                    "Tải Markdown (.md)",
+                    data=md_bytes,
+                    file_name="toeic_mistake_notebook.md",
+                    mime="text/markdown",
+                    key=f"mistake_dl_md_{current_part}_{current_status}",
+                    use_container_width=True,
+                )
 
     for idx, item in enumerate(items, start=1):
         status_label = "Đã khắc phục" if item.get("is_resolved") else "Cần ôn lại"

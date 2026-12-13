@@ -6,6 +6,7 @@ from typing import Any
 
 import streamlit as st
 
+from backend.app.services.toeic_scoring import estimate_toeic_reading_score
 from frontend.auth_ui import get_active_token
 from frontend.quiz_api_client import QuizAPIClient, QuizAPIError
 from frontend.text_selection_component import (
@@ -24,6 +25,7 @@ SELECTION_CHATS_KEY = "toeic_selection_chats"
 SELECTION_EVENTS_KEY = "toeic_selection_events"
 
 FULL_READING_TEST_MINUTES = 75
+MINI_READING_TEST_MINUTES = 20
 
 PART_OPTIONS = [
     ("Part 5 — Hoàn thành câu (Incomplete Sentences)", 5),
@@ -152,27 +154,51 @@ def _render_create_form(api_base_url: str, token: str) -> None:
         st.rerun()
 
     st.divider()
-    st.subheader("Thi thử Full Test Reading (100 câu · 75 phút)")
-    st.caption(
-        "Cấu trúc chuẩn TOEIC Reading: 30 câu Part 5 + 16 câu Part 6 + 54 câu Part 7."
-    )
+    st.subheader("Chế độ Thi thử bấm giờ & Quy đổi điểm (5–495)")
+    col_mini, col_full = st.columns(2)
 
-    if st.button(
-        "Bắt đầu Full Test Reading (100 câu)",
-        key="toeic_start_full_reading_test",
-        use_container_width=True,
-    ):
-        try:
-            with _get_client(api_base_url, token) as client:
-                session_data = client.create_full_reading_test()
-        except (QuizAPIError, ValueError) as exc:
-            st.error(str(exc))
-            return
+    with col_mini:
+        with st.container(border=True):
+            st.markdown("**Mini Test Reading (25 câu · 20 phút)**")
+            st.caption("8 câu Part 5 + 4 câu Part 6 + 13 câu Part 7. Phù hợp kiểm tra nhanh trình độ.")
+            if st.button(
+                "Bắt đầu Mini Test (25 câu)",
+                key="toeic_start_mini_reading_test",
+                use_container_width=True,
+            ):
+                try:
+                    with _get_client(api_base_url, token) as client:
+                        session_data = client.create_mini_reading_test()
+                except (QuizAPIError, ValueError) as exc:
+                    st.error(str(exc))
+                    return
 
-        st.session_state[ACTIVE_QUIZ_KEY] = session_data
-        st.session_state[RESULT_KEY] = None
-        st.session_state[DETAIL_KEY] = None
-        st.rerun()
+                st.session_state[ACTIVE_QUIZ_KEY] = session_data
+                st.session_state[RESULT_KEY] = None
+                st.session_state[DETAIL_KEY] = None
+                st.rerun()
+
+    with col_full:
+        with st.container(border=True):
+            st.markdown("**Full Test Reading (100 câu · 75 phút)**")
+            st.caption("30 câu Part 5 + 16 câu Part 6 + 54 câu Part 7 chuẩn cấu trúc ETS.")
+            if st.button(
+                "Bắt đầu Full Test Reading (100 câu)",
+                key="toeic_start_full_reading_test",
+                type="primary",
+                use_container_width=True,
+            ):
+                try:
+                    with _get_client(api_base_url, token) as client:
+                        session_data = client.create_full_reading_test()
+                except (QuizAPIError, ValueError) as exc:
+                    st.error(str(exc))
+                    return
+
+                st.session_state[ACTIVE_QUIZ_KEY] = session_data
+                st.session_state[RESULT_KEY] = None
+                st.session_state[DETAIL_KEY] = None
+                st.rerun()
 
 
 def _build_selection_context(
@@ -413,8 +439,14 @@ def _group_quiz_items(
 
 
 def _render_timer_banner(quiz: dict[str, Any], total_items: int) -> None:
-    """Display elapsed and remaining time for a 100-question Full Reading Test."""
-    if total_items < 100:
+    """Display elapsed and remaining time for Full Test (100Q/75m) or Mini Test (25Q/20m)."""
+    if total_items >= 100:
+        limit_minutes = FULL_READING_TEST_MINUTES
+        mode_label = "Full Test Reading (75 phút)"
+    elif total_items == 25:
+        limit_minutes = MINI_READING_TEST_MINUTES
+        mode_label = "Mini Test Reading (20 phút)"
+    else:
         return
 
     started_raw = quiz.get("started_at")
@@ -431,18 +463,18 @@ def _render_timer_banner(quiz: dict[str, Any], total_items: int) -> None:
         )
         remaining_seconds = max(
             0,
-            FULL_READING_TEST_MINUTES * 60 - elapsed_seconds,
+            limit_minutes * 60 - elapsed_seconds,
         )
         rem_min, rem_sec = divmod(remaining_seconds, 60)
         if remaining_seconds > 0:
             st.info(
-                f"Chế độ Full Test Reading (75 phút) · "
+                f"Chế độ {mode_label} · "
                 f"Thời gian còn lại: **{rem_min:02d}:{rem_sec:02d}**"
             )
         else:
             st.warning(
-                "Đã hết thời gian tiêu chuẩn 75 phút. "
-                "Bạn vẫn có thể nộp bài để xem kết quả."
+                f"Đã hết thời gian tiêu chuẩn {limit_minutes} phút. "
+                "Bạn vẫn có thể nộp bài để xem kết quả và điểm quy đổi."
             )
     except ValueError:
         return
@@ -814,13 +846,22 @@ def _render_result(
     correct = result["correct_count"]
     accuracy = result["accuracy_percent"]
 
-    col1, col2, col3 = st.columns(3)
+    score_info = estimate_toeic_reading_score(correct, total)
+    est_score = result.get("estimated_reading_score") or score_info["estimated_reading_score"]
+
+    col1, col2, col3, col4 = st.columns(4)
 
     col1.metric("Số câu đúng", f"{correct}/{total}")
     col2.metric("Độ chính xác", f"{accuracy:.2f}%")
-    col3.metric("Đã trả lời", f"{answered}/{total}")
+    col3.metric("Điểm Reading ước tính", f"{est_score}/495")
+    col4.metric("Mức trình độ", score_info["band_label"])
 
-    st.caption(f"Mã bài luyện: {result['session_id']}")
+    calibration_note = (
+        "Quy đổi theo bài thi Full Test 100 câu."
+        if score_info["is_full_test_calibration"]
+        else f"Quy đổi ước tính từ bài {total} câu (đã trả lời {answered}/{total})."
+    )
+    st.caption(f"Mã bài luyện: {result['session_id']} · {calibration_note}")
 
     _render_review_items(
         result.get("items", []),
@@ -867,7 +908,12 @@ def _render_history_detail(
     col2.metric("Đã trả lời", answered)
 
     if status == "submitted":
-        col1, col2 = st.columns(2)
+        score_info = estimate_toeic_reading_score(
+            int(detail.get("correct_count") or 0),
+            int(total or 0),
+        )
+        est_score = detail.get("estimated_reading_score") or score_info["estimated_reading_score"]
+        col1, col2, col3 = st.columns(3)
         col1.metric(
             "Số câu đúng",
             f"{detail['correct_count']}/{total}",
@@ -875,6 +921,7 @@ def _render_history_detail(
         accuracy = detail.get("accuracy_percent")
         if accuracy is not None:
             col2.metric("Độ chính xác", f"{accuracy:.2f}%")
+        col3.metric("Điểm Reading ước tính", f"{est_score}/495")
 
         _render_review_items(
             detail.get("items", []),

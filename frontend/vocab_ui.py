@@ -69,6 +69,32 @@ def _vocab_request(
         return None, "Phản hồi từ Backend không hợp lệ."
 
 
+def _download_anki_csv(
+    api_base_url: str,
+    status_filter: str = "all",
+) -> tuple[bytes | None, str | None]:
+    headers = _auth_headers()
+    if headers is None:
+        return None, "Vui lòng đăng nhập để xuất file Anki."
+    try:
+        with httpx.Client(
+            base_url=api_base_url.rstrip("/"),
+            timeout=20.0,
+            trust_env=False,
+        ) as client:
+            response = client.get(
+                "/vocab/export/anki",
+                params={"status": status_filter},
+                headers={"Authorization": headers["Authorization"]},
+            )
+    except httpx.RequestError:
+        return None, "Không thể kết nối tới FastAPI Backend."
+
+    if response.status_code >= 400:
+        return None, f"Xuất file thất bại (HTTP {response.status_code})."
+    return response.content, None
+
+
 def _format_next_review(ts: float, is_due: bool) -> str:
     if is_due:
         return "Đến hạn ôn ngay"
@@ -183,7 +209,26 @@ def _render_vocab_list_tab(api_base_url: str) -> None:
         return
 
     items = (data or {}).get("items", [])
-    st.caption(f"Hiển thị {len(items)} / {(data or {}).get('total', len(items))} từ.")
+    c_cap, c_exp = st.columns([2.2, 1])
+    with c_cap:
+        st.caption(f"Hiển thị {len(items)} / {(data or {}).get('total', len(items))} từ.")
+    with c_exp:
+        if items:
+            csv_bytes, exp_err = _download_anki_csv(
+                api_base_url,
+                status_filter=status_map[status_label],
+            )
+            if exp_err:
+                st.error(exp_err)
+            elif csv_bytes is not None:
+                st.download_button(
+                    "Xuất Anki CSV",
+                    data=csv_bytes,
+                    file_name="toeic_vocab_anki.csv",
+                    mime="text/csv",
+                    key=f"vocab_export_anki_{status_map[status_label]}",
+                    use_container_width=True,
+                )
 
     if not items:
         st.info("Chưa có từ vựng nào khớp bộ lọc.")

@@ -8,6 +8,8 @@ from typing import Any
 
 import streamlit as st
 
+import httpx
+from backend.app.services.toeic_scoring import estimate_toeic_reading_score
 from frontend.auth_ui import get_active_token
 from frontend.dashboard_api_client import (
     DashboardAPIClient,
@@ -24,6 +26,68 @@ def _format_minutes(seconds: int) -> str:
         return f"{hours} giờ {remaining_minutes} phút"
 
     return f"{remaining_minutes} phút"
+
+
+def _fetch_vocab_srs_summary(
+    api_base_url: str,
+    token: str,
+) -> dict[str, Any] | None:
+    """Best-effort fetch of Vocabulary SRS summary for the Dashboard reminder card."""
+    if not api_base_url or "testserver" in api_base_url:
+        return None
+    try:
+        with httpx.Client(
+            base_url=api_base_url.rstrip("/"),
+            timeout=2.5,
+            trust_env=False,
+        ) as client:
+            response = client.get(
+                "/vocab/summary",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                },
+            )
+        if response.status_code == 200:
+            payload = response.json()
+            if isinstance(payload, dict):
+                return payload
+    except Exception:
+        return None
+    return None
+
+
+def _render_vocab_srs_reminder(summary: dict[str, Any] | None) -> None:
+    """Show a concise daily Vocabulary SRS reminder if the user has saved cards."""
+    if not summary:
+        return
+    total = int(summary.get("total_cards", 0))
+    due = int(summary.get("due_count", 0))
+    mastered = int(summary.get("mastered_count", 0))
+    if total <= 0:
+        return
+
+    with st.container(border=True):
+        c1, c2 = st.columns([3, 1])
+        with c1:
+            if due > 0:
+                st.warning(
+                    f"Nhắc ôn tập từ vựng (SRS): Bạn có **{due} thẻ** đến hạn ôn hôm nay "
+                    f"(Tổng {total} từ · Đã thuộc {mastered}). Hãy mở mục **Sổ từ vựng** để ôn ngay."
+                )
+            else:
+                st.success(
+                    f"Sổ từ vựng (SRS): Đã hoàn thành toàn bộ thẻ đến hạn hôm nay "
+                    f"(Tổng {total} từ · Đã thuộc {mastered})."
+                )
+        with c2:
+            if st.button(
+                "Mở Sổ từ vựng",
+                key="dashboard_goto_vocab_srs",
+                use_container_width=True,
+            ):
+                st.session_state["toeic_active_nav"] = "vocab"
+                st.rerun()
 
 
 def _render_overview(data: dict[str, Any]) -> None:
@@ -51,22 +115,35 @@ def _render_overview(data: dict[str, Any]) -> None:
         data["active_days"],
     )
 
-    col1, col2, col3 = st.columns(3)
+    answered_q = int(data.get("answered_questions") or 0)
+    correct_q = int(data.get("correct_answers") or 0)
+
+    col1, col2, col3, col4 = st.columns(4)
 
     col1.metric(
         "Tổng câu đã trả lời",
-        data["answered_questions"],
+        answered_q,
     )
 
     col2.metric(
         "Số câu đúng",
-        data["correct_answers"],
+        correct_q,
     )
 
     col3.metric(
         "Độ chính xác",
         f'{data["accuracy_percent"]:.2f}%',
     )
+
+    if answered_q > 0:
+        est = estimate_toeic_reading_score(correct_q, answered_q)
+        col4.metric(
+            "Điểm Reading ước tính",
+            f'{est["estimated_reading_score"]}/495',
+            help=f'Ước tính theo thang điểm TOEIC Reading ({est["band_label"]}).',
+        )
+    else:
+        col4.metric("Điểm Reading ước tính", "Chưa có")
 
     if active_plan is None:
         st.info(
@@ -399,6 +476,9 @@ def render_dashboard_interface(
     except (DashboardAPIError, ValueError) as error:
         st.error(str(error))
         return
+
+    vocab_summary = _fetch_vocab_srs_summary(api_base_url, token)
+    _render_vocab_srs_reminder(vocab_summary)
 
     _render_overview(overview)
 
