@@ -48,7 +48,7 @@ def explain_question(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> TutorExplainResponse:
-    """Generate an explanation for an accessible TOEIC Part 5 question.
+    """Generate an explanation for an accessible TOEIC Reading (Part 5-7) question.
 
     Public questions must be approved and have granted usage permission.
     Private questions can only be accessed by their owner.
@@ -75,7 +75,7 @@ def explain_question(
         select(Question)
         .where(
             Question.id == request_data.question_id,
-            Question.part == 5,
+            Question.part.in_([5, 6, 7]),
             or_(
                 public_question_filter,
                 private_question_filter,
@@ -83,6 +83,7 @@ def explain_question(
         )
         .options(
             selectinload(Question.options),
+            selectinload(Question.passage),
             selectinload(
                 Question.skill_links
             ).joinedload(QuestionSkill.skill),
@@ -139,9 +140,21 @@ def explain_question(
         }
     )
 
+    question_content_for_gemini = question.content
+    if question.passage is not None and question.passage.content:
+        passage_header = f"[Đoạn văn Part {question.part}"
+        if question.passage.title:
+            passage_header += f" - {question.passage.title}"
+        passage_header += "]"
+        question_content_for_gemini = (
+            f"{passage_header}\n"
+            f"{question.passage.content}\n\n"
+            f"[Câu hỏi]\n{question.content}"
+        )
+
     try:
         explanation = explain_toeic_question(
-            question_content=question.content,
+            question_content=question_content_for_gemini,
             options=options_for_gemini,
             correct_option_key=question.correct_option_key,
             existing_explanation=question.explanation,
