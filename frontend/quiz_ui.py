@@ -18,6 +18,8 @@ ACTIVE_QUIZ_KEY = "toeic_active_quiz"
 RESULT_KEY = "toeic_quiz_result"
 HISTORY_KEY = "toeic_quiz_history"
 DETAIL_KEY = "toeic_quiz_history_detail"
+RESUME_CHECKED_KEY = "toeic_quiz_resume_checked"
+RESUMED_NOTICE_KEY = "toeic_quiz_resumed_notice"
 TUTOR_EXPLANATIONS_KEY = "toeic_tutor_explanations"
 
 # Text Selection AI Tutor state (enabled only after submission)
@@ -480,6 +482,72 @@ def _render_timer_banner(quiz: dict[str, Any], total_items: int) -> None:
         return
 
 
+def _normalize_detail_to_active_quiz(detail: dict[str, Any]) -> dict[str, Any]:
+    """Convert GET /quiz-sessions/{id} detail payload into active quiz session format."""
+    normalized_items: list[dict[str, Any]] = []
+    for item in detail.get("items", []):
+        item_id = item.get("id") or item.get("quiz_item_id")
+        normalized_items.append(
+            {
+                "id": item_id,
+                "question_id": item["question_id"],
+                "position": item["position"],
+                "part": item.get("part", 5),
+                "content": item["content"],
+                "difficulty": item.get("difficulty"),
+                "options": item.get("options", []),
+                "skill_codes": item.get("skill_codes", []),
+                "passage": item.get("passage"),
+            }
+        )
+
+    return {
+        "id": detail["id"],
+        "study_plan_task_id": detail.get("study_plan_task_id"),
+        "status": detail.get("status", "in_progress"),
+        "started_at": detail.get("started_at"),
+        "question_count": detail.get("question_count", len(normalized_items)),
+        "items": normalized_items,
+    }
+
+
+def _try_restore_in_progress_quiz(
+    api_base_url: str,
+    token: str,
+) -> dict[str, Any] | None:
+    """Restore the latest in-progress quiz session from backend after a page reload (F5)."""
+    if st.session_state.get(RESUME_CHECKED_KEY):
+        return None
+
+    st.session_state[RESUME_CHECKED_KEY] = True
+
+    try:
+        with _get_client(api_base_url, token) as client:
+            history = client.list_sessions(limit=5, offset=0)
+            in_progress_session = next(
+                (
+                    s
+                    for s in history.get("items", [])
+                    if s.get("status") == "in_progress"
+                ),
+                None,
+            )
+            if in_progress_session is None:
+                return None
+
+            detail = client.get_session(in_progress_session["id"])
+    except (QuizAPIError, ValueError):
+        return None
+
+    if detail.get("status") != "in_progress":
+        return None
+
+    restored = _normalize_detail_to_active_quiz(detail)
+    st.session_state[ACTIVE_QUIZ_KEY] = restored
+    st.session_state[RESUMED_NOTICE_KEY] = restored["id"]
+    return restored
+
+
 def _render_active_quiz(
     api_base_url: str,
     token: str,
@@ -498,6 +566,11 @@ def _render_active_quiz(
         f"{len(items)} câu hỏi · Chọn một đáp án cho mỗi câu. "
         "Sau khi nộp bài, bạn có thể bôi đen văn bản để hỏi Gia sư AI."
     )
+
+    if st.session_state.pop(RESUMED_NOTICE_KEY, None) == session_id:
+        st.info(
+            f"Đã tự động khôi phục bài luyện đang làm dở (#{session_id}) sau khi tải lại trang."
+        )
 
     if not items:
         st.warning("Bài luyện hiện không có câu hỏi.")
@@ -531,12 +604,25 @@ def _render_active_quiz(
                     for item in group_items:
                         _render_question_card(session_id, item)
 
-    submit_clicked = st.button(
-        "Nộp bài và xem kết quả",
-        type="primary",
-        use_container_width=True,
-        key=f"toeic_submit_quiz_{session_id}",
-    )
+    col_submit, col_leave = st.columns([3, 1])
+    with col_submit:
+        submit_clicked = st.button(
+            "Nộp bài và xem kết quả",
+            type="primary",
+            use_container_width=True,
+            key=f"toeic_submit_quiz_{session_id}",
+        )
+    with col_leave:
+        leave_clicked = st.button(
+            "Tạm rời bài này",
+            use_container_width=True,
+            key=f"toeic_leave_quiz_{session_id}",
+        )
+
+    if leave_clicked:
+        st.session_state[ACTIVE_QUIZ_KEY] = None
+        st.session_state[RESUME_CHECKED_KEY] = True
+        st.rerun()
 
     if not submit_clicked:
         return
@@ -943,6 +1029,17 @@ def _render_history_detail(
             "Bài này chưa được nộp. "
             "Đáp án đúng và lời giải chưa được hiển thị."
         )
+        if st.button(
+            "Tiếp tục làm bài này",
+            type="primary",
+            key=f"toeic_resume_from_history_{detail['id']}",
+        ):
+            st.session_state[ACTIVE_QUIZ_KEY] = _normalize_detail_to_active_quiz(detail)
+            st.session_state[RESULT_KEY] = None
+            st.session_state[DETAIL_KEY] = None
+            st.session_state[RESUME_CHECKED_KEY] = True
+            st.rerun()
+
         _render_review_items(
             detail.get("items", []),
             submitted=False,
@@ -1064,6 +1161,14 @@ def render_quiz_interface(api_base_url: str) -> None:
 
     with practice_tab:
         active_quiz = st.session_state.get(ACTIVE_QUIZ_KEY)
+
+        if not (
+            active_quiz
+            and active_quiz.get("status") == "in_progress"
+        ):
+            restored = _try_restore_in_progress_quiz(api_base_url, token)
+            if restored is not None:
+                active_quiz = restored
 
         if (
             active_quiz
