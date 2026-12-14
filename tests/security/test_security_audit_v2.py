@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -51,17 +52,26 @@ from backend.app.services.password_reset import (
 from backend.app.services.tutor_tools import ToolExecutionError
 
 
-def _setup_test_env():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
+def _setup_test_env(db_path: Path | None = None):
+    if db_path is not None:
+        engine = create_engine(
+            f"sqlite:///{db_path.as_posix()}",
+            connect_args={"check_same_thread": False, "timeout": 30.0},
+        )
+    else:
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
 
     @event.listens_for(engine, "connect")
     def _set_sqlite_pragma(dbapi_connection, _connection_record):
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
+        if db_path is not None:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=30000")
         cursor.close()
 
     Base.metadata.create_all(engine)
@@ -187,9 +197,11 @@ def test_hitl_cannot_be_bypassed_via_stream_flag_or_legacy_chat_endpoint(
 
 
 def test_concurrent_confirm_runs_once_ttl_expires_and_tool_error_marks_failed(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client, SessionLocal = _setup_test_env()
+    # Real file-based SQLite gives each thread its own connection (StaticPool shares 1 connection).
+    client, SessionLocal = _setup_test_env(db_path=tmp_path / "concurrent_actions.sqlite3")
     try:
         token = _register_and_login(client, "race_action@example.com")
         headers = {"Authorization": f"Bearer {token}"}
@@ -219,6 +231,7 @@ def test_concurrent_confirm_runs_once_ttl_expires_and_tool_error_marks_failed(
 
         barrier = threading.Barrier(2)
         outcomes: list[str] = []
+        errors: list[BaseException] = []
 
         def worker():
             db_local = SessionLocal()
@@ -228,6 +241,8 @@ def test_concurrent_confirm_runs_once_ttl_expires_and_tool_error_marks_failed(
                 outcomes.append("executed")
             except PendingActionStateError:
                 outcomes.append("conflict")
+            except BaseException as exc:
+                errors.append(exc)
             finally:
                 db_local.close()
 
@@ -242,6 +257,7 @@ def test_concurrent_confirm_runs_once_ttl_expires_and_tool_error_marks_failed(
             t1.join()
             t2.join()
 
+        assert not errors, f"Unexpected worker exceptions: {errors}"
         assert sorted(outcomes) == ["conflict", "executed"]
         assert exec_count["n"] == 1
 
@@ -282,6 +298,7 @@ def test_concurrent_confirm_runs_once_ttl_expires_and_tool_error_marks_failed(
         # Retrying failed action gives 409
         assert client.post(f"/tutor/actions/{fail_id}/confirm", headers=headers).status_code == 409
     finally:
+        SessionLocal.kw["bind"].dispose()
         app.dependency_overrides.clear()
         reset_rate_limiters()
 

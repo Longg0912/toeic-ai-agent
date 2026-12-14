@@ -48,7 +48,32 @@ class PendingActionExecutionError(Exception):
         self.is_input_error = is_input_error
 
 
+_REQUIRED_ACTION_COLUMNS: frozenset[str] = frozenset(
+    {
+        "id",
+        "user_id",
+        "chat_session_id",
+        "tool_name",
+        "arguments_json",
+        "summary",
+        "status",
+        "result_json",
+        "error_message",
+        "triggered_after_rag",
+        "created_at",
+        "expires_at",
+        "resolved_at",
+    }
+)
+
+
 def _ensure_actions_table(session: Session) -> None:
+    # Fast read-only check avoids unnecessary DDL/write-lock contention on concurrent calls.
+    cols_rows = session.execute(text("PRAGMA table_info(pending_agent_actions)")).fetchall()
+    existing_cols = {str(row[1]) for row in cols_rows}
+    if _REQUIRED_ACTION_COLUMNS.issubset(existing_cols):
+        return
+
     session.execute(
         text(
             """
