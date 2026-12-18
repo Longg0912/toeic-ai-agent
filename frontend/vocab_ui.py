@@ -1,21 +1,26 @@
-"""Streamlit UI for Vocabulary Notebook and SM-2 Spaced Repetition Flashcards."""
+"""Streamlit UI for TOEIC Vocabulary Notebook & SM-2 Spaced Repetition (SRS)."""
 
 from __future__ import annotations
 
+import json as _json
 from datetime import datetime
 from typing import Any
 
 import httpx
 import streamlit as st
+import streamlit.components.v1 as components
 
-from frontend.auth_ui import TOKEN_KEY
+from backend.app.services.vocab_service import predict_sm2_intervals
+from frontend.auth_ui import get_active_token
 
-REVEAL_CARD_KEY = "toeic_vocab_reveal_card_id"
+REVEAL_CARD_KEY = "toeic_vocab_revealed_card_id"
+ANKI_CACHE_KEY = "toeic_vocab_anki_export_cache"
+AUTOFILL_DRAFT_KEY = "toeic_vocab_autofill_draft"
 
 
 def _auth_headers() -> dict[str, str] | None:
-    token = st.session_state.get(TOKEN_KEY)
-    if not isinstance(token, str) or not token.strip():
+    token = get_active_token(st.session_state)
+    if not token:
         return None
     return {
         "Authorization": f"Bearer {token}",
@@ -30,6 +35,7 @@ def _vocab_request(
     *,
     params: dict[str, Any] | None = None,
     json_body: dict[str, Any] | None = None,
+    timeout: float = 15.0,
 ) -> tuple[dict[str, Any] | None, str | None]:
     headers = _auth_headers()
     if headers is None:
@@ -38,7 +44,7 @@ def _vocab_request(
     try:
         with httpx.Client(
             base_url=api_base_url.rstrip("/"),
-            timeout=20.0,
+            timeout=timeout,
             trust_env=False,
         ) as client:
             response = client.request(
@@ -71,11 +77,13 @@ def _vocab_request(
 
 def _download_anki_csv(
     api_base_url: str,
+    *,
     status_filter: str = "all",
 ) -> tuple[bytes | None, str | None]:
     headers = _auth_headers()
     if headers is None:
         return None, "Vui lòng đăng nhập để xuất file Anki."
+
     try:
         with httpx.Client(
             base_url=api_base_url.rstrip("/"),
@@ -85,21 +93,78 @@ def _download_anki_csv(
             response = client.get(
                 "/vocab/export/anki",
                 params={"status": status_filter},
-                headers={"Authorization": headers["Authorization"]},
+                headers=headers,
             )
     except httpx.RequestError:
-        return None, "Không thể kết nối tới FastAPI Backend."
+        return None, "Không thể kết nối tới Backend để xuất Anki CSV."
 
     if response.status_code >= 400:
-        return None, f"Xuất file thất bại (HTTP {response.status_code})."
+        return None, f"Xuất Anki CSV thất bại (HTTP {response.status_code})."
     return response.content, None
 
 
 def _format_next_review(ts: float, is_due: bool) -> str:
     if is_due:
-        return "Đến hạn ôn ngay"
+        return "Đến hạn ngay bây giờ"
     dt = datetime.fromtimestamp(ts)
     return dt.strftime("%d/%m/%Y %H:%M")
+
+
+def _format_interval_hint(days: int) -> str:
+    if days <= 0:
+        return "Hôm nay"
+    if days == 1:
+        return "1 ngày"
+    return f"{days} ngày"
+
+
+def _render_pronunciation_buttons(word: str, example: str | None = None) -> None:
+    """Render zero-cost browser Web Speech API pronunciation buttons (US & UK)."""
+    word_js = _json.dumps(word)
+    ex_js = _json.dumps(example or "")
+    has_ex = bool(example and example.strip())
+    ex_btn = (
+        "<button type=\"button\" class=\"tts-btn\" onclick=\"speakText(EX, 'en-US')\">Nghe câu ví dụ</button>"
+        if has_ex
+        else ""
+    )
+    html_code = f"""
+    <style>
+      .tts-row {{
+        display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }}
+      .tts-btn {{
+        border: 1px solid rgba(148,163,184,0.45);
+        background: rgba(37,99,235,0.14);
+        color: #60a5fa;
+        border-radius: 8px;
+        padding: 5px 11px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }}
+      .tts-btn:hover {{ background: rgba(37,99,235,0.28); }}
+    </style>
+    <div class="tts-row">
+      <button type="button" class="tts-btn" onclick="speakText(WORD, 'en-US')">Nghe phát âm (US)</button>
+      <button type="button" class="tts-btn" onclick="speakText(WORD, 'en-GB')">Nghe phát âm (UK)</button>
+      {ex_btn}
+    </div>
+    <script>
+      const WORD = {word_js};
+      const EX = {ex_js};
+      function speakText(text, lang) {{
+        if (!text || !("speechSynthesis" in window)) return;
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = lang;
+        u.rate = 0.95;
+        window.speechSynthesis.speak(u);
+      }}
+    </script>
+    """
+    components.html(html_code, height=40)
 
 
 def _render_flashcard_review_tab(api_base_url: str) -> None:
@@ -129,6 +194,10 @@ def _render_flashcard_review_tab(api_base_url: str) -> None:
             st.caption(" · ".join(meta_parts))
 
         revealed = st.session_state.get(REVEAL_CARD_KEY) == card_id
+        _render_pronunciation_buttons(
+            card["word"],
+            card.get("example") if revealed else None,
+        )
 
         if not revealed:
             if st.button(
@@ -147,15 +216,21 @@ def _render_flashcard_review_tab(api_base_url: str) -> None:
             if card.get("note"):
                 st.caption(f"Ghi chú: {card['note']}")
 
-            st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
-            st.caption("Đánh giá mức độ ghi nhớ của bạn:")
+            st.markdown("<div style='height: 0.4rem;'></div>", unsafe_allow_html=True)
+            st.caption("Đánh giá mức độ ghi nhớ (hiển thị chu kỳ ôn SM-2 dự kiến):")
+
+            intervals = predict_sm2_intervals(
+                repetition=int(card.get("repetition", 0)),
+                interval_days=int(card.get("interval_days", 0)),
+                ease_factor=float(card.get("ease_factor", 2.5)),
+            )
 
             c1, c2, c3, c4 = st.columns(4)
             ratings = [
-                (c1, "again", "Quên (Học lại)"),
-                (c2, "hard", "Khó"),
-                (c3, "good", "Tốt"),
-                (c4, "easy", "Dễ"),
+                (c1, "again", f"Quên ({_format_interval_hint(intervals['again'])})"),
+                (c2, "hard", f"Khó ({_format_interval_hint(intervals['hard'])})"),
+                (c3, "good", f"Tốt ({_format_interval_hint(intervals['good'])})"),
+                (c4, "easy", f"Dễ ({_format_interval_hint(intervals['easy'])})"),
             ]
             for col, rating_key, label in ratings:
                 with col:
@@ -199,7 +274,8 @@ def _render_vocab_list_tab(api_base_url: str) -> None:
         "Đang học": "learning",
         "Đã thuộc": "mastered",
     }
-    params: dict[str, Any] = {"status": status_map[status_label], "limit": 100}
+    current_status = status_map[status_label]
+    params: dict[str, Any] = {"status": current_status, "limit": 100}
     if search.strip():
         params["search"] = search.strip()
 
@@ -209,24 +285,39 @@ def _render_vocab_list_tab(api_base_url: str) -> None:
         return
 
     items = (data or {}).get("items", [])
-    c_cap, c_exp = st.columns([2.2, 1])
+    c_cap, c_exp = st.columns([2.0, 1.2])
     with c_cap:
         st.caption(f"Hiển thị {len(items)} / {(data or {}).get('total', len(items))} từ.")
     with c_exp:
         if items:
-            csv_bytes, exp_err = _download_anki_csv(
-                api_base_url,
-                status_filter=status_map[status_label],
-            )
-            if exp_err:
-                st.error(exp_err)
-            elif csv_bytes is not None:
+            cache = st.session_state.get(ANKI_CACHE_KEY, {})
+            if not isinstance(cache, dict):
+                cache = {}
+            cached_bytes = cache.get(current_status)
+            if cached_bytes is None:
+                if st.button(
+                    "Tạo file Anki CSV",
+                    key=f"vocab_prepare_anki_{current_status}",
+                    use_container_width=True,
+                ):
+                    csv_bytes, exp_err = _download_anki_csv(
+                        api_base_url,
+                        status_filter=current_status,
+                    )
+                    if exp_err:
+                        st.error(exp_err)
+                    elif csv_bytes is not None:
+                        cache[current_status] = csv_bytes
+                        st.session_state[ANKI_CACHE_KEY] = cache
+                        st.rerun()
+            else:
                 st.download_button(
-                    "Xuất Anki CSV",
-                    data=csv_bytes,
+                    "Tải Anki CSV (.csv)",
+                    data=cached_bytes,
                     file_name="toeic_vocab_anki.csv",
                     mime="text/csv",
-                    key=f"vocab_export_anki_{status_map[status_label]}",
+                    key=f"vocab_export_anki_{current_status}",
+                    type="primary",
                     use_container_width=True,
                 )
 
@@ -294,76 +385,188 @@ def _render_vocab_list_tab(api_base_url: str) -> None:
                     if err:
                         st.error(err)
                     else:
+                        st.session_state.pop(ANKI_CACHE_KEY, None)
                         st.rerun()
 
-            if st.button("Xóa thẻ này", key=f"vocab_delete_{cid}", use_container_width=True):
-                _, err = _vocab_request("DELETE", api_base_url, f"/vocab/{cid}")
-                if err:
-                    st.error(err)
-                else:
+            confirm_del_key = f"vocab_confirm_del_{cid}"
+            if not st.session_state.get(confirm_del_key):
+                if st.button("Xóa thẻ này", key=f"vocab_delete_{cid}", use_container_width=True):
+                    st.session_state[confirm_del_key] = True
+                    st.rerun()
+            else:
+                st.warning(f"Xác nhận xóa vĩnh viễn thẻ '{card['word']}'?")
+                cd1, cd2 = st.columns(2)
+                if cd1.button(
+                    "Xác nhận xóa",
+                    key=f"vocab_delete_yes_{cid}",
+                    type="primary",
+                    use_container_width=True,
+                ):
+                    st.session_state.pop(confirm_del_key, None)
+                    _, err = _vocab_request("DELETE", api_base_url, f"/vocab/{cid}")
+                    if err:
+                        st.error(err)
+                    else:
+                        st.session_state.pop(ANKI_CACHE_KEY, None)
+                        st.rerun()
+                if cd2.button(
+                    "Hủy",
+                    key=f"vocab_delete_no_{cid}",
+                    use_container_width=True,
+                ):
+                    st.session_state.pop(confirm_del_key, None)
                     st.rerun()
 
 
 def _render_add_vocab_tab(api_base_url: str) -> None:
     st.markdown("#### Thêm từ hoặc cụm từ TOEIC mới")
-    with st.form("vocab_create_form", clear_on_submit=True):
-        c1, c2, c3 = st.columns([2, 1, 1.2])
-        with c1:
-            word = st.text_input("Từ / Cụm từ tiếng Anh", placeholder="reimbursement")
-        with c2:
-            part_of_speech = st.selectbox(
-                "Từ loại",
-                options=["", "noun", "verb", "adj", "adv", "phrase", "prep"],
-                index=0,
-            )
-        with c3:
-            phonetic = st.text_input("Phiên âm (tùy chọn)", placeholder="/ˌriː.ɪmˈbɜːrs.mənt/")
-
-        meaning = st.text_input("Nghĩa tiếng Việt", placeholder="sự hoàn tiền, bồi hoàn công tác phí")
-        example = st.text_area(
-            "Câu ví dụ (tùy chọn)",
-            placeholder="Employees must submit receipts to claim travel reimbursement.",
-            height=80,
-        )
-        note = st.text_input("Ghi chú (tùy chọn)", placeholder="Thường gặp trong TOEIC Part 6 & Part 7")
-
-        submitted = st.form_submit_button(
-            "Lưu vào Sổ từ vựng",
-            type="primary",
-            use_container_width=True,
-        )
-
-    if not submitted:
-        return
-
-    if not word.strip() or not meaning.strip():
-        st.error("Vui lòng nhập đầy đủ Từ tiếng Anh và Nghĩa tiếng Việt.")
-        return
-
-    created, err = _vocab_request(
-        "POST",
-        api_base_url,
-        "/vocab",
-        json_body={
-            "word": word.strip(),
-            "meaning": meaning.strip(),
-            "part_of_speech": part_of_speech or None,
-            "phonetic": phonetic.strip() or None,
-            "example": example.strip() or None,
-            "note": note.strip() or None,
-        },
+    st.caption(
+        "Nhập từ tiếng Anh rồi bấm **AI điền nhanh** để Gemini tự điền từ loại, phiên âm IPA, "
+        "nghĩa sát ngữ cảnh TOEIC và câu ví dụ."
     )
-    if err:
-        st.error(err)
-    else:
-        st.success(f"Đã thêm '{(created or {}).get('word')}' vào Sổ từ vựng.")
+
+    draft = st.session_state.get(AUTOFILL_DRAFT_KEY)
+    if not isinstance(draft, dict):
+        draft = {
+            "word": "",
+            "part_of_speech": "",
+            "phonetic": "",
+            "meaning": "",
+            "example": "",
+            "note": "",
+        }
+
+    c_w, c_ai = st.columns([2.6, 1.4])
+    with c_w:
+        word_input = st.text_input(
+            "Từ / Cụm từ tiếng Anh",
+            value=draft["word"],
+            placeholder="reimbursement",
+            key="vocab_add_word_input",
+        )
+    with c_ai:
+        st.markdown("<div style='height: 1.75rem;'></div>", unsafe_allow_html=True)
+        if st.button(
+            "AI điền nhanh",
+            key="vocab_ai_autofill_btn",
+            use_container_width=True,
+        ):
+            if not word_input.strip():
+                st.warning("Hãy nhập từ tiếng Anh trước khi bấm AI điền nhanh.")
+            else:
+                with st.spinner("Gemini đang điền thẻ từ vựng..."):
+                    filled, err = _vocab_request(
+                        "POST",
+                        api_base_url,
+                        "/vocab/ai-autofill",
+                        json_body={"word": word_input.strip()},
+                        timeout=25.0,
+                    )
+                if err:
+                    st.warning(err)
+                elif filled:
+                    st.session_state[AUTOFILL_DRAFT_KEY] = {
+                        "word": filled.get("word") or word_input.strip(),
+                        "part_of_speech": filled.get("part_of_speech") or "",
+                        "phonetic": filled.get("phonetic") or "",
+                        "meaning": filled.get("meaning") or "",
+                        "example": filled.get("example") or "",
+                        "note": filled.get("note") or "",
+                    }
+                    st.session_state["vocab_add_word_input"] = filled.get("word") or word_input.strip()
+                    st.session_state["vocab_add_pos_input"] = filled.get("part_of_speech") or ""
+                    st.session_state["vocab_add_ipa_input"] = filled.get("phonetic") or ""
+                    st.session_state["vocab_add_meaning_input"] = filled.get("meaning") or ""
+                    st.session_state["vocab_add_example_input"] = filled.get("example") or ""
+                    st.session_state["vocab_add_note_input"] = filled.get("note") or ""
+                    st.rerun()
+
+    pos_options = ["", "noun", "verb", "adjective", "adverb", "preposition", "conjunction", "phrase"]
+    current_pos = st.session_state.get("vocab_add_pos_input", draft.get("part_of_speech", ""))
+    if current_pos not in pos_options:
+        pos_options.append(current_pos)
+
+    c2, c3 = st.columns([1, 1.4])
+    with c2:
+        part_of_speech = st.selectbox(
+            "Từ loại",
+            options=pos_options,
+            index=pos_options.index(current_pos),
+            key="vocab_add_pos_input",
+        )
+    with c3:
+        phonetic = st.text_input(
+            "Phiên âm IPA (tùy chọn)",
+            value=draft["phonetic"],
+            placeholder="/ˌriː.ɪmˈbɜːrs.mənt/",
+            key="vocab_add_ipa_input",
+        )
+
+    meaning = st.text_input(
+        "Nghĩa tiếng Việt",
+        value=draft["meaning"],
+        placeholder="sự hoàn tiền, bồi hoàn công tác phí",
+        key="vocab_add_meaning_input",
+    )
+    example = st.text_area(
+        "Câu ví dụ (tùy chọn)",
+        value=draft["example"],
+        placeholder="Employees must submit receipts to claim travel reimbursement.",
+        height=80,
+        key="vocab_add_example_input",
+    )
+    note = st.text_input(
+        "Ghi chú (tùy chọn)",
+        value=draft["note"],
+        placeholder="Thường gặp trong TOEIC Part 6 & Part 7",
+        key="vocab_add_note_input",
+    )
+
+    if st.button(
+        "Lưu vào Sổ từ vựng",
+        type="primary",
+        use_container_width=True,
+        key="vocab_add_save_btn",
+    ):
+        if not word_input.strip() or not meaning.strip():
+            st.error("Vui lòng nhập đầy đủ Từ tiếng Anh và Nghĩa tiếng Việt.")
+            return
+
+        created, err = _vocab_request(
+            "POST",
+            api_base_url,
+            "/vocab",
+            json_body={
+                "word": word_input.strip(),
+                "meaning": meaning.strip(),
+                "part_of_speech": part_of_speech or None,
+                "phonetic": phonetic.strip() or None,
+                "example": example.strip() or None,
+                "note": note.strip() or None,
+            },
+        )
+        if err:
+            st.error(err)
+        else:
+            st.session_state.pop(AUTOFILL_DRAFT_KEY, None)
+            st.session_state.pop(ANKI_CACHE_KEY, None)
+            for k in (
+                "vocab_add_word_input",
+                "vocab_add_pos_input",
+                "vocab_add_ipa_input",
+                "vocab_add_meaning_input",
+                "vocab_add_example_input",
+                "vocab_add_note_input",
+            ):
+                st.session_state.pop(k, None)
+            st.success(f"Đã thêm '{(created or {}).get('word')}' vào Sổ từ vựng.")
 
 
 def render_vocab_interface(api_base_url: str) -> None:
     """Render the Vocabulary Notebook & SM-2 Flashcard workspace."""
     st.header("Sổ từ vựng & Ôn tập SRS")
     st.caption(
-        "Lưu từ vựng TOEIC quan trọng và ôn tập theo thuật toán lặp lại ngắt quãng (SM-2)."
+        "Lưu từ vựng TOEIC quan trọng, nghe phát âm và ôn tập theo thuật toán lặp lại ngắt quãng (SM-2)."
     )
 
     summary, error = _vocab_request("GET", api_base_url, "/vocab/summary")

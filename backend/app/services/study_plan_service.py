@@ -143,6 +143,18 @@ class StudyPlanNotPausedError(StudyPlanError):
     """Raised when an operation requires a paused study plan."""
 
 
+class StudyPlanTaskNotFoundError(StudyPlanError):
+    """Raised when a study plan task does not exist or is not owned by the student."""
+
+
+class StudyPlanTaskNotPendingError(StudyPlanError):
+    """Raised when a task operation requires a pending task."""
+
+
+class StudyPlanCannotCancelError(StudyPlanError):
+    """Raised when trying to cancel an already completed or cancelled study plan."""
+
+
 def resolve_part_for_skill_code(skill_code: str | None) -> int:
     """Resolve the matching TOEIC Reading part (5, 6, or 7) for a skill code."""
     if not skill_code:
@@ -1045,6 +1057,85 @@ def complete_study_plan(
         return plan
 
     except (StudyPlanNotFoundError, StudyPlanNotActiveError):
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
+
+def cancel_study_plan(
+    db: Session,
+    *,
+    student_id: int,
+    plan_id: int,
+) -> StudyPlan:
+    """Cancel an active or paused study plan without deleting history."""
+    try:
+        plan = _get_owned_study_plan(
+            db,
+            student_id=student_id,
+            plan_id=plan_id,
+        )
+        if plan.status not in ("active", "paused"):
+            raise StudyPlanCannotCancelError(
+                "Only an active or paused study plan can be cancelled."
+            )
+        plan.status = "cancelled"
+        db.commit()
+        db.refresh(plan)
+        return plan
+    except (StudyPlanNotFoundError, StudyPlanCannotCancelError):
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
+
+def skip_study_plan_task(
+    db: Session,
+    *,
+    student_id: int,
+    plan_id: int,
+    task_id: int,
+) -> StudyPlanTask:
+    """Mark an owned pending task on an active plan as skipped."""
+    try:
+        plan = _get_owned_study_plan(
+            db,
+            student_id=student_id,
+            plan_id=plan_id,
+        )
+        if plan.status != "active":
+            raise StudyPlanNotActiveError(
+                "Only tasks in an active study plan can be skipped."
+            )
+
+        task = db.scalar(
+            select(StudyPlanTask).where(
+                StudyPlanTask.id == task_id,
+                StudyPlanTask.study_plan_id == plan.id,
+            )
+        )
+        if task is None:
+            raise StudyPlanTaskNotFoundError("Study plan task not found.")
+
+        if task.status != "pending":
+            raise StudyPlanTaskNotPendingError(
+                "Only pending study plan tasks can be skipped."
+            )
+
+        task.status = "skipped"
+        db.commit()
+        db.refresh(task)
+        return task
+    except (
+        StudyPlanNotFoundError,
+        StudyPlanNotActiveError,
+        StudyPlanTaskNotFoundError,
+        StudyPlanTaskNotPendingError,
+    ):
         db.rollback()
         raise
     except Exception:

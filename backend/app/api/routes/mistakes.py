@@ -18,6 +18,7 @@ from backend.app.services.mistake_service import (
     export_mistakes_markdown,
     get_mistake_summary,
     list_user_mistakes,
+    upsert_mistake_note,
 )
 
 router = APIRouter(
@@ -61,6 +62,8 @@ class MistakeItemPublic(BaseModel):
     correct_option_key: str
     is_resolved: bool
     last_attempted_at: datetime
+    reason_tag: str | None = None
+    personal_note: str | None = None
 
 
 class MistakeListResponse(BaseModel):
@@ -220,3 +223,54 @@ def export_user_mistakes(
             "Content-Disposition": 'attachment; filename="toeic_mistake_notebook.md"'
         },
     )
+
+
+class MistakeNoteUpsertRequest(BaseModel):
+    reason_tag: Literal[
+        "careless_reading",
+        "vocabulary_gap",
+        "grammar_gap",
+        "paraphrase_trap",
+        "time_pressure",
+        "other",
+    ] | None = None
+    personal_note: str | None = Field(default=None, max_length=500)
+
+
+class MistakeNoteResponse(BaseModel):
+    question_id: int
+    reason_tag: str | None = None
+    personal_note: str | None = None
+    updated_at: float
+
+
+@router.put(
+    "/{question_id}/note",
+    response_model=MistakeNoteResponse,
+    summary="Save or update a mistake reason tag and reflection note",
+)
+def upsert_mistake_note_endpoint(
+    question_id: int,
+    payload: MistakeNoteUpsertRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> MistakeNoteResponse:
+    if question_id <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="question_id must be a positive integer.",
+        )
+    try:
+        saved = upsert_mistake_note(
+            db,
+            user_id=current_user.id,
+            question_id=question_id,
+            reason_tag=payload.reason_tag,
+            personal_note=payload.personal_note,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
+    return MistakeNoteResponse(**saved)

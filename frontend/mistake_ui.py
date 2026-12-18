@@ -31,6 +31,7 @@ def _api_request(
     *,
     params: dict[str, Any] | None = None,
     json_body: dict[str, Any] | None = None,
+    timeout: float = 15.0,
 ) -> tuple[dict[str, Any] | None, str | None]:
     headers = _auth_headers()
     if headers is None:
@@ -157,68 +158,47 @@ def _render_mistake_list_tab(api_base_url: str) -> None:
 
     with st.expander("Xuất báo cáo ôn tập lỗi sai (Word / In PDF / Markdown)", expanded=False):
         st.caption(
-            "Tải toàn bộ câu hỏi theo bộ lọc hiện tại về máy để in hoặc ôn tập offline."
+            "Chọn định dạng cần tạo để tải toàn bộ câu hỏi theo bộ lọc hiện tại về máy."
         )
         ex_c1, ex_c2, ex_c3 = st.columns(3)
         current_part = part_map[part_choice]
         current_status = status_map[status_choice]
+        export_cache = st.session_state.get("toeic_mistake_export_cache", {})
+        if not isinstance(export_cache, dict):
+            export_cache = {}
 
-        with ex_c1:
-            docx_bytes, docx_err = _download_mistake_report(
-                api_base_url,
-                export_format="docx",
-                part=current_part,
-                status_filter=current_status,
-            )
-            if docx_err:
-                st.error(docx_err)
-            elif docx_bytes is not None:
-                st.download_button(
-                    "Tải file Word (.docx)",
-                    data=docx_bytes,
-                    file_name="toeic_mistake_notebook.docx",
-                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    key=f"mistake_dl_docx_{current_part}_{current_status}",
-                    use_container_width=True,
-                )
-
-        with ex_c2:
-            html_bytes, html_err = _download_mistake_report(
-                api_base_url,
-                export_format="html",
-                part=current_part,
-                status_filter=current_status,
-            )
-            if html_err:
-                st.error(html_err)
-            elif html_bytes is not None:
-                st.download_button(
-                    "Tải bản in PDF (.html)",
-                    data=html_bytes,
-                    file_name="toeic_mistake_notebook_print.html",
-                    mime="text/html",
-                    key=f"mistake_dl_html_{current_part}_{current_status}",
-                    use_container_width=True,
-                )
-
-        with ex_c3:
-            md_bytes, md_err = _download_mistake_report(
-                api_base_url,
-                export_format="md",
-                part=current_part,
-                status_filter=current_status,
-            )
-            if md_err:
-                st.error(md_err)
-            elif md_bytes is not None:
-                st.download_button(
-                    "Tải Markdown (.md)",
-                    data=md_bytes,
-                    file_name="toeic_mistake_notebook.md",
-                    mime="text/markdown",
-                    key=f"mistake_dl_md_{current_part}_{current_status}",
-                    use_container_width=True,
-                )
+        specs = [
+            (ex_c1, "docx", "Tạo file Word (.docx)", "Tải file Word (.docx)", "toeic_mistake_notebook.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            (ex_c2, "html", "Tạo bản in PDF (.html)", "Tải bản in PDF (.html)", "toeic_mistake_notebook_print.html", "text/html"),
+            (ex_c3, "md", "Tạo Markdown (.md)", "Tải Markdown (.md)", "toeic_mistake_notebook.md", "text/markdown"),
+        ]
+        for col, fmt, gen_label, dl_label, fname, mime in specs:
+            cache_k = f"{fmt}:{current_part}:{current_status}"
+            with col:
+                if cache_k not in export_cache:
+                    if st.button(gen_label, key=f"mistake_gen_{cache_k}", use_container_width=True):
+                        file_bytes, f_err = _download_mistake_report(
+                            api_base_url,
+                            export_format=fmt,
+                            part=current_part,
+                            status_filter=current_status,
+                        )
+                        if f_err:
+                            st.error(f_err)
+                        elif file_bytes is not None:
+                            export_cache[cache_k] = file_bytes
+                            st.session_state["toeic_mistake_export_cache"] = export_cache
+                            st.rerun()
+                else:
+                    st.download_button(
+                        dl_label,
+                        data=export_cache[cache_k],
+                        file_name=fname,
+                        mime=mime,
+                        key=f"mistake_dl_{cache_k}",
+                        type="primary",
+                        use_container_width=True,
+                    )
 
     for idx, item in enumerate(items, start=1):
         status_label = "Đã khắc phục" if item.get("is_resolved") else "Cần ôn lại"
@@ -248,6 +228,86 @@ def _render_mistake_list_tab(api_base_url: str) -> None:
             skills = item.get("skill_codes") or []
             if skills:
                 st.caption("Kỹ năng: " + ", ".join(skills))
+
+            qid = item["question_id"]
+            ai_expl_store = st.session_state.get("toeic_mistake_ai_expl", {})
+            if not isinstance(ai_expl_store, dict):
+                ai_expl_store = {}
+
+            if qid in ai_expl_store:
+                st.markdown("**Giải thích từ Gia sư Gemini:**")
+                st.info(ai_expl_store[qid])
+            elif st.button(
+                "Giải thích bằng Gemini",
+                key=f"mistake_explain_{qid}_{idx}",
+                use_container_width=True,
+            ):
+                with st.spinner("Gia sư AI đang phân tích câu hỏi..."):
+                    resp_data, expl_err = _api_request(
+                        "POST",
+                        api_base_url,
+                        "/tutor/explain",
+                        json_body={"question_id": qid},
+                        timeout=45.0,
+                    )
+                if expl_err:
+                    st.error(expl_err)
+                elif resp_data and resp_data.get("explanation"):
+                    ai_expl_store[qid] = resp_data["explanation"]
+                    st.session_state["toeic_mistake_ai_expl"] = ai_expl_store
+                    st.rerun()
+
+            reason_labels = {
+                "": "Chưa phân loại nguyên nhân",
+                "careless_reading": "Đọc ẩu / Sót từ khóa",
+                "vocabulary_gap": "Thiếu từ vựng",
+                "grammar_gap": "Hổng ngữ pháp",
+                "paraphrase_trap": "Bẫy paraphrase / Suy luận",
+                "time_pressure": "Áp lực thời gian / Khoanh vội",
+                "other": "Lý do khác",
+            }
+            reason_codes = list(reason_labels.keys())
+            cur_reason = item.get("reason_tag") or ""
+            if cur_reason not in reason_codes:
+                cur_reason = ""
+
+            st.divider()
+            rn_c1, rn_c2, rn_c3 = st.columns([1.4, 2.2, 0.9])
+            with rn_c1:
+                chosen_reason = st.selectbox(
+                    "Nguyên nhân sai",
+                    options=reason_codes,
+                    index=reason_codes.index(cur_reason),
+                    format_func=lambda k: reason_labels[k],
+                    key=f"mistake_reason_{qid}_{idx}",
+                )
+            with rn_c2:
+                note_val = st.text_input(
+                    "Ghi chú rút kinh nghiệm",
+                    value=item.get("personal_note") or "",
+                    placeholder="Ví dụ: Chú ý từ phủ định NOT trong câu hỏi...",
+                    key=f"mistake_note_{qid}_{idx}",
+                )
+            with rn_c3:
+                st.markdown("<div style='height: 1.75rem;'></div>", unsafe_allow_html=True)
+                if st.button(
+                    "Lưu ghi chú",
+                    key=f"mistake_save_note_{qid}_{idx}",
+                    use_container_width=True,
+                ):
+                    _, n_err = _api_request(
+                        "PUT",
+                        api_base_url,
+                        f"/mistakes/{qid}/note",
+                        json_body={
+                            "reason_tag": chosen_reason or None,
+                            "personal_note": note_val.strip() or None,
+                        },
+                    )
+                    if n_err:
+                        st.error(n_err)
+                    else:
+                        st.success("Đã lưu ghi chú lỗi sai.")
 
 
 def _render_mistake_drill_tab(api_base_url: str) -> None:

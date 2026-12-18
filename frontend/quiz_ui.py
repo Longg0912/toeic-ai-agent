@@ -4,7 +4,10 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+import html as _html
+import httpx
 import streamlit as st
+import streamlit.components.v1 as components
 
 from backend.app.services.toeic_scoring import estimate_toeic_reading_score
 from frontend.auth_ui import get_active_token
@@ -20,6 +23,7 @@ HISTORY_KEY = "toeic_quiz_history"
 DETAIL_KEY = "toeic_quiz_history_detail"
 RESUME_CHECKED_KEY = "toeic_quiz_resume_checked"
 RESUMED_NOTICE_KEY = "toeic_quiz_resumed_notice"
+QUICK_VOCAB_KEY = "toeic_quiz_quick_vocab"
 TUTOR_EXPLANATIONS_KEY = "toeic_tutor_explanations"
 
 # Text Selection AI Tutor state (enabled only after submission)
@@ -360,6 +364,168 @@ def _render_selection_tutor(
                 st.rerun()
 
 
+def _render_quick_vocab_saver(
+    api_base_url: str,
+    token: str,
+    *,
+    session_id: int,
+    item_id: int,
+    selection: dict[str, str],
+    view_context: str = "review",
+) -> None:
+    """Render an inline 1-click Vocabulary saver (with Gemini AI autofill) for selected text."""
+    word_default = selection.get("selected_text", "").strip()[:120]
+    context_text = selection.get("surrounding_text", "").strip()[:600]
+    state_key = f"{view_context}:{session_id}:{item_id}"
+
+    store = st.session_state.get(QUICK_VOCAB_KEY, {})
+    if not isinstance(store, dict):
+        store = {}
+
+    draft = store.get(state_key)
+    if not isinstance(draft, dict) or draft.get("source_word") != word_default:
+        draft = {
+            "source_word": word_default,
+            "word": word_default,
+            "part_of_speech": "phrase",
+            "phonetic": "",
+            "meaning": "",
+            "example": "",
+            "note": "",
+            "saved": False,
+        }
+        store[state_key] = draft
+        st.session_state[QUICK_VOCAB_KEY] = store
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    }
+
+    with st.container(border=True):
+        st.markdown(f"**+ Lưu nhanh vào Sổ từ vựng (SRS):** `{word_default}`")
+
+        c_ai, c_close = st.columns([2, 1])
+        with c_ai:
+            if st.button(
+                "AI điền nghĩa, phiên âm & ví dụ",
+                key=f"quick_vocab_ai_{view_context}_{session_id}_{item_id}",
+                use_container_width=True,
+            ):
+                with st.spinner("Gemini đang tra cứu từ vựng TOEIC..."):
+                    try:
+                        with httpx.Client(
+                            base_url=api_base_url.rstrip("/"),
+                            timeout=25.0,
+                            trust_env=False,
+                        ) as hc:
+                            resp = hc.post(
+                                "/vocab/ai-autofill",
+                                headers=headers,
+                                json={"word": draft["word"], "context": context_text},
+                            )
+                        if resp.status_code == 200:
+                            filled = resp.json()
+                            draft["word"] = filled.get("word") or draft["word"]
+                            draft["part_of_speech"] = filled.get("part_of_speech") or "phrase"
+                            draft["phonetic"] = filled.get("phonetic") or ""
+                            draft["meaning"] = filled.get("meaning") or ""
+                            draft["example"] = filled.get("example") or ""
+                            draft["note"] = filled.get("note") or ""
+                            store[state_key] = draft
+                            st.session_state[QUICK_VOCAB_KEY] = store
+                            st.rerun()
+                        else:
+                            detail = resp.json().get("detail", "Không thể tự điền từ bằng AI.")
+                            st.warning(str(detail))
+                    except Exception:
+                        st.warning("Không thể kết nối Gemini để điền tự động. Bạn có thể tự nhập nghĩa bên dưới.")
+        with c_close:
+            if st.button(
+                "Đóng",
+                key=f"quick_vocab_close_{view_context}_{session_id}_{item_id}",
+                use_container_width=True,
+            ):
+                store.pop(state_key, None)
+                st.session_state[QUICK_VOCAB_KEY] = store
+                st.rerun()
+
+        if draft.get("saved"):
+            st.success(f"Đã lưu từ **{draft['word']}** vào Sổ từ vựng SRS!")
+            return
+
+        c1, c2 = st.columns([1.4, 1])
+        with c1:
+            word_val = st.text_input(
+                "Từ / Cụm từ",
+                value=draft["word"],
+                key=f"qv_word_{view_context}_{session_id}_{item_id}",
+            )
+            meaning_val = st.text_input(
+                "Nghĩa tiếng Việt",
+                value=draft["meaning"],
+                placeholder="Bấm 'AI điền nghĩa...' hoặc tự nhập nghĩa",
+                key=f"qv_meaning_{view_context}_{session_id}_{item_id}",
+            )
+        with c2:
+            pos_val = st.text_input(
+                "Từ loại",
+                value=draft["part_of_speech"],
+                key=f"qv_pos_{view_context}_{session_id}_{item_id}",
+            )
+            phonetic_val = st.text_input(
+                "Phiên âm IPA",
+                value=draft["phonetic"],
+                key=f"qv_ipa_{view_context}_{session_id}_{item_id}",
+            )
+
+        example_val = st.text_input(
+            "Câu ví dụ (tùy chọn)",
+            value=draft["example"],
+            key=f"qv_ex_{view_context}_{session_id}_{item_id}",
+        )
+
+        if st.button(
+            "Lưu ngay vào Sổ từ vựng",
+            type="primary",
+            key=f"qv_save_{view_context}_{session_id}_{item_id}",
+            use_container_width=True,
+        ):
+            if not word_val.strip() or not meaning_val.strip():
+                st.error("Vui lòng nhập Từ tiếng Anh và Nghĩa tiếng Việt (hoặc bấm AI điền nhanh).")
+            else:
+                try:
+                    with httpx.Client(
+                        base_url=api_base_url.rstrip("/"),
+                        timeout=15.0,
+                        trust_env=False,
+                    ) as hc:
+                        resp = hc.post(
+                            "/vocab",
+                            headers=headers,
+                            json={
+                                "word": word_val.strip(),
+                                "meaning": meaning_val.strip(),
+                                "part_of_speech": pos_val.strip() or None,
+                                "phonetic": phonetic_val.strip() or None,
+                                "example": example_val.strip() or None,
+                                "note": draft.get("note") or None,
+                            },
+                        )
+                    if resp.status_code in (200, 201):
+                        draft["word"] = word_val.strip()
+                        draft["saved"] = True
+                        store[state_key] = draft
+                        st.session_state[QUICK_VOCAB_KEY] = store
+                        st.success(f"Đã lưu từ **{word_val.strip()}** vào Sổ từ vựng SRS!")
+                    elif resp.status_code == 409:
+                        st.info(f"Từ **{word_val.strip()}** đã có sẵn trong Sổ từ vựng của bạn.")
+                    else:
+                        st.error("Không thể lưu từ vựng lúc này.")
+                except Exception:
+                    st.error("Không thể kết nối Backend để lưu từ vựng.")
+
+
 def _render_passage_box(passage: dict[str, Any]) -> None:
     """Render a Part 6 or Part 7 reading passage (single or multi-document)."""
     p_type = passage.get("passage_type", "single")
@@ -415,9 +581,16 @@ def _render_question_card(
             key=answer_key,
         )
 
-        skill_codes = item.get("skill_codes", [])
-        if skill_codes:
-            st.caption("Kỹ năng: " + ", ".join(skill_codes))
+        c_meta, c_flag = st.columns([3, 1.3])
+        with c_meta:
+            skill_codes = item.get("skill_codes", [])
+            if skill_codes:
+                st.caption("Kỹ năng: " + ", ".join(skill_codes))
+        with c_flag:
+            st.checkbox(
+                "Đánh dấu xem lại",
+                key=f"toeic_flag_{session_id}_{item_id}",
+            )
 
 
 def _group_quiz_items(
@@ -444,7 +617,7 @@ def _group_quiz_items(
 
 
 def _render_timer_banner(quiz: dict[str, Any], total_items: int) -> None:
-    """Display elapsed and remaining time for Full Test (100Q/75m) or Mini Test (25Q/20m)."""
+    """Display a real-time JavaScript countdown timer for Full Test (75m) or Mini Test (20m)."""
     if total_items >= 100:
         limit_minutes = FULL_READING_TEST_MINUTES
         mode_label = "Full Test Reading (75 phút)"
@@ -466,23 +639,55 @@ def _render_timer_banner(quiz: dict[str, Any], total_items: int) -> None:
             0,
             int((datetime.now(timezone.utc) - started_dt).total_seconds()),
         )
-        remaining_seconds = max(
-            0,
-            limit_minutes * 60 - elapsed_seconds,
-        )
-        rem_min, rem_sec = divmod(remaining_seconds, 60)
-        if remaining_seconds > 0:
-            st.info(
-                f"Chế độ {mode_label} · "
-                f"Thời gian còn lại: **{rem_min:02d}:{rem_sec:02d}**"
-            )
-        else:
-            st.warning(
-                f"Đã hết thời gian tiêu chuẩn {limit_minutes} phút. "
-                "Bạn vẫn có thể nộp bài để xem kết quả và điểm quy đổi."
-            )
+        remaining_seconds = max(0, limit_minutes * 60 - elapsed_seconds)
     except ValueError:
         return
+
+    safe_label = _html.escape(mode_label)
+    timer_html = f"""
+    <div id="toeic-timer" style="
+      display:flex;align-items:center;justify-content:space-between;
+      padding:10px 14px;border-radius:10px;
+      font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+      font-size:14px;font-weight:600;
+      background:#1e3a8a;color:#eff6ff;border:1px solid rgba(147,197,253,0.35);
+    ">
+      <span>Chế độ: {safe_label}</span>
+      <span id="toeic-clock" style="font-size:18px;font-variant-numeric:tabular-nums;">--:--</span>
+    </div>
+    <script>
+      (() => {{
+        let rem = {remaining_seconds};
+        const box = document.getElementById("toeic-timer");
+        const clock = document.getElementById("toeic-clock");
+        function paint() {{
+          if (rem <= 0) {{
+            clock.textContent = "00:00 (Hết giờ tiêu chuẩn)";
+            box.style.background = "#991b1b";
+            box.style.borderColor = "#fca5a5";
+            return;
+          }}
+          const m = String(Math.floor(rem / 60)).padStart(2, "0");
+          const s = String(rem % 60).padStart(2, "0");
+          clock.textContent = "Còn lại: " + m + ":" + s;
+          if (rem <= 300) {{
+            box.style.background = "#991b1b";
+          }} else if (rem <= 600) {{
+            box.style.background = "#92400e";
+          }}
+        }}
+        paint();
+        if (rem > 0) {{
+          const iv = setInterval(() => {{
+            rem = Math.max(0, rem - 1);
+            paint();
+            if (rem <= 0) clearInterval(iv);
+          }}, 1000);
+        }}
+      }})();
+    </script>
+    """
+    components.html(timer_html, height=56)
 
 
 def _normalize_detail_to_active_quiz(detail: dict[str, Any]) -> dict[str, Any]:
@@ -551,6 +756,183 @@ def _try_restore_in_progress_quiz(
     return restored
 
 
+def _hydrate_quiz_draft_if_needed(
+    api_base_url: str,
+    token: str,
+    session_id: int,
+    items: list[dict[str, Any]],
+) -> None:
+    """Restore saved draft answers & flagged items from backend once per browser reload."""
+    loaded_key = f"toeic_draft_loaded_{session_id}"
+    if st.session_state.get(loaded_key):
+        return
+    st.session_state[loaded_key] = True
+
+    valid_item_ids = {int(item["id"]) for item in items}
+    try:
+        with _get_client(api_base_url, token) as client:
+            if not hasattr(client, "get_draft"):
+                return
+            draft = client.get_draft(session_id)
+    except (QuizAPIError, ValueError):
+        return
+
+    restored_answers: dict[str, str] = {}
+    for raw_k, raw_v in (draft.get("answers") or {}).items():
+        if str(raw_k).isdigit() and int(raw_k) in valid_item_ids and raw_v in {"A", "B", "C", "D"}:
+            ans_key = f"toeic_answer_{session_id}_{int(raw_k)}"
+            if st.session_state.get(ans_key) is None:
+                st.session_state[ans_key] = raw_v
+            restored_answers[str(int(raw_k))] = raw_v
+
+    restored_flags: list[int] = []
+    for fid in draft.get("flagged_item_ids") or []:
+        if isinstance(fid, int) and fid in valid_item_ids:
+            flag_key = f"toeic_flag_{session_id}_{fid}"
+            if flag_key not in st.session_state:
+                st.session_state[flag_key] = True
+            restored_flags.append(fid)
+
+    st.session_state[f"toeic_draft_synced_{session_id}"] = (
+        tuple(sorted(restored_answers.items())),
+        tuple(sorted(set(restored_flags))),
+    )
+
+
+def _sync_quiz_draft_if_changed(
+    api_base_url: str,
+    token: str,
+    session_id: int,
+    items: list[dict[str, Any]],
+) -> None:
+    """Auto-save draft answers & flags to backend only when user changed a selection."""
+    current_answers: dict[str, str] = {}
+    current_flags: list[int] = []
+    for item in items:
+        iid = int(item["id"])
+        ans = st.session_state.get(f"toeic_answer_{session_id}_{iid}")
+        if ans in {"A", "B", "C", "D"}:
+            current_answers[str(iid)] = ans
+        if st.session_state.get(f"toeic_flag_{session_id}_{iid}"):
+            current_flags.append(iid)
+
+    signature = (
+        tuple(sorted(current_answers.items())),
+        tuple(sorted(current_flags)),
+    )
+    sync_key = f"toeic_draft_synced_{session_id}"
+    if st.session_state.get(sync_key) == signature:
+        return
+    if not current_answers and not current_flags and sync_key not in st.session_state:
+        st.session_state[sync_key] = signature
+        return
+
+    try:
+        with _get_client(api_base_url, token) as client:
+            if hasattr(client, "save_draft"):
+                client.save_draft(
+                    session_id,
+                    answers=current_answers,
+                    flagged_item_ids=current_flags,
+                )
+        st.session_state[sync_key] = signature
+    except (QuizAPIError, ValueError):
+        return
+
+
+def _render_exam_navigator(
+    session_id: int,
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Render live progress bar, color-coded question map, and view filter."""
+    total = len(items)
+    answered_ids: set[int] = set()
+    flagged_ids: set[int] = set()
+    for item in items:
+        iid = int(item["id"])
+        if st.session_state.get(f"toeic_answer_{session_id}_{iid}") in {"A", "B", "C", "D"}:
+            answered_ids.add(iid)
+        if st.session_state.get(f"toeic_flag_{session_id}_{iid}"):
+            flagged_ids.add(iid)
+
+    answered_count = len(answered_ids)
+    unanswered_count = total - answered_count
+    flagged_count = len(flagged_ids)
+
+    st.progress(
+        answered_count / total if total else 0.0,
+        text=(
+            f"Tiến độ: {answered_count}/{total} câu đã trả lời · "
+            f"Còn trống: {unanswered_count} · Đánh dấu xem lại: {flagged_count} "
+            "(Tự động lưu nháp)"
+        ),
+    )
+
+    pills: list[str] = []
+    for item in items:
+        iid = int(item["id"])
+        pos = item["position"]
+        if iid in flagged_ids:
+            bg, fg, bd = "#b45309", "#ffffff", "#f59e0b"
+        elif iid in answered_ids:
+            bg, fg, bd = "#047857", "#ffffff", "#10b981"
+        else:
+            bg, fg, bd = "rgba(148,163,184,0.18)", "inherit", "rgba(148,163,184,0.45)"
+        pills.append(
+            f"<span style='display:inline-flex;align-items:center;justify-content:center;"
+            f"min-width:28px;height:24px;padding:0 5px;border-radius:6px;font-size:12px;"
+            f"font-weight:600;background:{bg};color:{fg};border:1px solid {bd};'>{pos}</span>"
+        )
+
+    with st.expander(
+        f"Bảng điều hướng câu hỏi ({answered_count}/{total} đã làm · {flagged_count} đánh dấu)",
+        expanded=(total >= 20),
+    ):
+        st.markdown(
+            "<div style='display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px;'>"
+            + "".join(pills)
+            + "</div>"
+            "<div style='font-size:12px;opacity:0.8;'>"
+            "Xanh lá: Đã chọn · Cam: Đánh dấu xem lại · Xám: Chưa làm</div>",
+            unsafe_allow_html=True,
+        )
+
+    filter_options = [
+        f"Tất cả ({total})",
+        f"Chưa làm ({unanswered_count})",
+        f"Đã đánh dấu ({flagged_count})",
+    ]
+    present_parts = sorted({int(item.get("part", 5)) for item in items})
+    if len(present_parts) > 1:
+        for p in present_parts:
+            p_cnt = sum(1 for item in items if int(item.get("part", 5)) == p)
+            filter_options.append(f"Part {p} ({p_cnt})")
+
+    selected_filter = st.selectbox(
+        "Lọc hiển thị câu hỏi",
+        options=filter_options,
+        index=0,
+        key=f"toeic_nav_filter_{session_id}",
+    )
+
+    if selected_filter.startswith("Chưa làm"):
+        filtered = [i for i in items if int(i["id"]) not in answered_ids]
+    elif selected_filter.startswith("Đã đánh dấu"):
+        filtered = [i for i in items if int(i["id"]) in flagged_ids]
+    elif selected_filter.startswith("Part 5"):
+        filtered = [i for i in items if int(i.get("part", 5)) == 5]
+    elif selected_filter.startswith("Part 6"):
+        filtered = [i for i in items if int(i.get("part", 5)) == 6]
+    elif selected_filter.startswith("Part 7"):
+        filtered = [i for i in items if int(i.get("part", 5)) == 7]
+    else:
+        filtered = items
+
+    if not filtered:
+        st.info("Không có câu hỏi nào thuộc bộ lọc này.")
+    return filtered
+
+
 def _render_active_quiz(
     api_base_url: str,
     token: str,
@@ -579,9 +961,13 @@ def _render_active_quiz(
         st.warning("Bài luyện hiện không có câu hỏi.")
         return
 
-    _render_timer_banner(quiz, len(items))
+    _hydrate_quiz_draft_if_needed(api_base_url, token, session_id, items)
+    _sync_quiz_draft_if_changed(api_base_url, token, session_id, items)
 
-    grouped_blocks = _group_quiz_items(items)
+    _render_timer_banner(quiz, len(items))
+    visible_items = _render_exam_navigator(session_id, items)
+
+    grouped_blocks = _group_quiz_items(visible_items)
 
     for passage, group_items in grouped_blocks:
         if passage is None:
@@ -627,6 +1013,22 @@ def _render_active_quiz(
         st.session_state[RESUME_CHECKED_KEY] = True
         st.rerun()
 
+    force_submit_clicked = False
+    if st.session_state.get(f"toeic_pending_force_submit_{session_id}"):
+        force_submit_clicked = st.button(
+            "Hết giờ: Tự chọn đáp án A cho các câu bỏ trống và nộp bài ngay",
+            key=f"toeic_force_submit_{session_id}",
+            use_container_width=True,
+        )
+
+    if force_submit_clicked:
+        for item in items:
+            a_key = f"toeic_answer_{session_id}_{item['id']}"
+            if st.session_state.get(a_key) is None:
+                st.session_state[a_key] = "A"
+        st.session_state.pop(f"toeic_pending_force_submit_{session_id}", None)
+        submit_clicked = True
+
     if not submit_clicked:
         return
 
@@ -649,13 +1051,13 @@ def _render_active_quiz(
         )
 
     if unanswered_positions:
-        positions = ", ".join(
-            str(position) for position in unanswered_positions
-        )
+        positions = ", ".join(str(position) for position in unanswered_positions[:25])
+        suffix = f" ... (+{len(unanswered_positions) - 25} câu)" if len(unanswered_positions) > 25 else ""
         st.warning(
-            f"Bạn chưa trả lời câu: {positions}. "
-            "Hãy hoàn thành các câu này trước khi nộp bài."
+            f"Bạn còn {len(unanswered_positions)} câu chưa trả lời: {positions}{suffix}. "
+            "Hãy chọn bộ lọc 'Chưa làm' ở trên để hoàn thành nhanh, hoặc bấm nút bên dưới nếu đã hết giờ."
         )
+        st.session_state[f"toeic_pending_force_submit_{session_id}"] = True
         return
 
     try:
@@ -672,8 +1074,11 @@ def _render_active_quiz(
     st.session_state[ACTIVE_QUIZ_KEY] = None
 
     for item in items:
-        answer_key = f"toeic_answer_{session_id}_{item['id']}"
-        st.session_state.pop(answer_key, None)
+        st.session_state.pop(f"toeic_answer_{session_id}_{item['id']}", None)
+        st.session_state.pop(f"toeic_flag_{session_id}_{item['id']}", None)
+    st.session_state.pop(f"toeic_draft_loaded_{session_id}", None)
+    st.session_state.pop(f"toeic_draft_synced_{session_id}", None)
+    st.session_state.pop(f"toeic_pending_force_submit_{session_id}", None)
 
     st.rerun()
 
@@ -787,16 +1192,43 @@ def _render_review_items(
                     processed_events[event_key] = selection_event["event_id"]
                     st.session_state[SELECTION_EVENTS_KEY] = processed_events
 
-                    _render_selection_tutor(
-                        api_base_url,
-                        token,
-                        session_id=session_id,
-                        item_id=quiz_item_id,
-                        part_number=part_number,
-                        selection=selection_event,
-                        view_context=view_context,
-                    )
+                    if selection_event.get("action") == "save_vocab":
+                        _render_quick_vocab_saver(
+                            api_base_url,
+                            token,
+                            session_id=session_id,
+                            item_id=quiz_item_id,
+                            selection=selection_event,
+                            view_context=view_context,
+                        )
+                    else:
+                        _render_selection_tutor(
+                            api_base_url,
+                            token,
+                            session_id=session_id,
+                            item_id=quiz_item_id,
+                            part_number=part_number,
+                            selection=selection_event,
+                            view_context=view_context,
+                        )
                 else:
+                    existing_qv = st.session_state.get(QUICK_VOCAB_KEY, {})
+                    if isinstance(existing_qv, dict) and event_key in existing_qv:
+                        saved_qv = existing_qv[event_key]
+                        if saved_qv.get("source_word"):
+                            _render_quick_vocab_saver(
+                                api_base_url,
+                                token,
+                                session_id=session_id,
+                                item_id=quiz_item_id,
+                                selection={
+                                    "selected_text": saved_qv["source_word"],
+                                    "source_type": "quiz_question",
+                                    "surrounding_text": "",
+                                },
+                                view_context=view_context,
+                            )
+
                     chats = st.session_state.get(SELECTION_CHATS_KEY, {})
                     thread = (
                         chats.get(event_key)

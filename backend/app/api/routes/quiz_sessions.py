@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -34,6 +35,13 @@ from backend.app.services.quiz_session_service import (
     create_full_reading_test_for_user,
     create_mini_reading_test_for_user,
     create_quiz_session_for_user,
+)
+from backend.app.services.quiz_draft_service import (
+    QuizDraftNotActiveError,
+    QuizDraftNotFoundError,
+    clear_quiz_draft,
+    get_quiz_draft,
+    save_quiz_draft,
 )
 from backend.app.services.placement_service import (
     record_placement_assessment_from_submission,
@@ -380,6 +388,7 @@ def submit_quiz_session(
     quiz_session.status = "submitted"
     quiz_session.finished_at = now
     db.add_all(attempts)
+    clear_quiz_draft(db, quiz_session_id=quiz_session.id)
 
     if quiz_session.study_plan_task_id is not None:
         complete_task_if_threshold_met(
@@ -634,3 +643,73 @@ def get_quiz_session_detail(
         **summary.model_dump(),
         items=detail_items,
     )
+
+
+class QuizDraftUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    answers: dict[str, str] = Field(default_factory=dict)
+    flagged_item_ids: list[int] = Field(default_factory=list)
+
+
+class QuizDraftResponse(BaseModel):
+    session_id: int
+    answers: dict[str, str]
+    flagged_item_ids: list[int]
+    updated_at: float | None = None
+
+
+@router.get(
+    "/quiz-sessions/{session_id}/draft",
+    response_model=QuizDraftResponse,
+    summary="Retrieve saved draft answers and flagged items for an in-progress session",
+)
+def read_quiz_session_draft(
+    session_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> QuizDraftResponse:
+    try:
+        data = get_quiz_draft(
+            db,
+            user_id=current_user.id,
+            quiz_session_id=session_id,
+        )
+    except QuizDraftNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from None
+    return QuizDraftResponse(**data)
+
+
+@router.put(
+    "/quiz-sessions/{session_id}/draft",
+    response_model=QuizDraftResponse,
+    summary="Auto-save draft answers and flagged items for an in-progress session",
+)
+def upsert_quiz_session_draft(
+    session_id: int,
+    payload: QuizDraftUpdateRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> QuizDraftResponse:
+    try:
+        data = save_quiz_draft(
+            db,
+            user_id=current_user.id,
+            quiz_session_id=session_id,
+            answers=payload.answers,
+            flagged_item_ids=payload.flagged_item_ids,
+        )
+    except QuizDraftNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from None
+    except QuizDraftNotActiveError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from None
+    return QuizDraftResponse(**data)

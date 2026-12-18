@@ -1,7 +1,7 @@
 """Authenticated student dashboard API endpoints."""
 
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -23,6 +23,7 @@ from backend.app.services.dashboard_service import (
     get_dashboard_performance,
     get_dashboard_skills,
     get_dashboard_study_plan,
+    get_dashboard_today_focus,
 )
 
 
@@ -170,6 +171,27 @@ def get_dashboard_study_plan_endpoint(
 
     try:
         return get_dashboard_study_plan(
+            db,
+            student_id=current_user.id,
+        )
+    except (DashboardStudentNotFoundError, ValueError) as exc:
+        _handle_dashboard_service_error(exc)
+
+
+@router.get(
+    "/today-focus",
+    summary="Get Today's Focus Hub checklist (tasks due today, streak, SRS due, mistakes)",
+)
+def get_dashboard_today_focus_endpoint(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        User,
+        Depends(require_role("student")),
+    ],
+) -> dict[str, Any]:
+    """Return actionable daily checklist for the authenticated student."""
+    try:
+        return get_dashboard_today_focus(
             db,
             student_id=current_user.id,
         )

@@ -101,6 +101,17 @@
       white-space: nowrap;
     }
     #ask:hover { background: #1d4ed8; }
+    #save-vocab {
+      border: 0;
+      border-radius: 7px;
+      padding: 8px 12px;
+      color: white;
+      background: #059669;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    #save-vocab:hover { background: #047857; }
     #status {
       color: #dbeafe;
       font-size: 11px;
@@ -110,13 +121,14 @@
 </head>
 <body>
   <main id="root">
-    <p class="hint">Bôi đen từ, cụm từ, câu hoặc đoạn văn trong câu hỏi/đáp án để hỏi gia sư AI.</p>
+    <p class="hint">Bôi đen từ, cụm từ, câu hoặc đoạn văn để hỏi Gia sư AI hoặc lưu nhanh vào Sổ từ vựng.</p>
     <section id="question" class="question" data-source-type="quiz_question"></section>
     <section id="options"></section>
   </main>
 
   <div id="selection-toolbar" role="toolbar" aria-label="Hỏi AI về nội dung được chọn">
     <button id="ask" type="button">Hỏi AI</button>
+    <button id="save-vocab" type="button">+ Lưu từ vựng</button>
     <span id="status">Đã chọn văn bản</span>
   </div>
 
@@ -127,6 +139,7 @@
       const optionsNode = document.getElementById("options");
       const toolbar = document.getElementById("selection-toolbar");
       const askButton = document.getElementById("ask");
+      const saveVocabButton = document.getElementById("save-vocab");
       const statusNode = document.getElementById("status");
 
       let currentSelection = null;
@@ -288,11 +301,7 @@
       root.addEventListener("mouseup", updateSelectionToolbar);
       root.addEventListener("keyup", updateSelectionToolbar);
 
-      askButton.addEventListener("pointerdown", event => {
-        event.preventDefault();
-      });
-
-      askButton.addEventListener("click", () => {
+      function emitSelectionAction(actionName) {
         if (!currentSelection) return;
 
         const payload = {
@@ -301,8 +310,11 @@
           surrounding_text: currentSelection.surrounding_text,
           event_id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
         };
+        if (actionName === "save_vocab") {
+          payload.action = "save_vocab";
+        }
 
-        const signature = `${payload.source_type}:${payload.selected_text}:${payload.event_id}`;
+        const signature = `${actionName}:${payload.source_type}:${payload.selected_text}:${payload.event_id}`;
         if (signature === lastSentSelection) return;
         lastSentSelection = signature;
 
@@ -314,7 +326,17 @@
         hideToolbar();
         currentSelection = null;
         setFrameHeight();
+      }
+
+      askButton.addEventListener("pointerdown", event => {
+        event.preventDefault();
       });
+      saveVocabButton.addEventListener("pointerdown", event => {
+        event.preventDefault();
+      });
+
+      askButton.addEventListener("click", () => emitSelectionAction("ask_ai"));
+      saveVocabButton.addEventListener("click", () => emitSelectionAction("save_vocab"));
 
       window.addEventListener("resize", () => {
         if (currentSelection) updateSelectionToolbar();

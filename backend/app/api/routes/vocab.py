@@ -11,7 +11,10 @@ from sqlalchemy.orm import Session
 from backend.app.api.auth_deps import get_current_user
 from backend.app.api.deps import get_db
 from backend.app.db.models import User
+from backend.app.security.rate_limit import enforce_ai_rate_and_quota
 from backend.app.services.vocab_service import (
+    VocabAutofillError,
+    autofill_vocab_with_ai,
     VocabDuplicateError,
     VocabNotFoundError,
     create_vocab_card,
@@ -273,3 +276,41 @@ def review_vocab_endpoint(
         ) from None
 
     return VocabCardPublic(**card)
+
+
+class VocabAutofillRequest(BaseModel):
+    word: str = Field(..., min_length=1, max_length=120)
+    context: str | None = Field(default=None, max_length=1000)
+
+
+class VocabAutofillResponse(BaseModel):
+    word: str
+    part_of_speech: str | None = None
+    phonetic: str | None = None
+    meaning: str
+    example: str | None = None
+    note: str | None = None
+
+
+@router.post(
+    "/ai-autofill",
+    response_model=VocabAutofillResponse,
+    summary="Auto-fill vocabulary flashcard fields (POS, IPA, meaning, TOEIC example) with Gemini",
+)
+def autofill_vocab_endpoint(
+    payload: VocabAutofillRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> VocabAutofillResponse:
+    enforce_ai_rate_and_quota(current_user.id, db=db)
+    try:
+        filled = autofill_vocab_with_ai(
+            word=payload.word,
+            context=payload.context,
+        )
+    except VocabAutofillError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from None
+    return VocabAutofillResponse(**filled)

@@ -4,6 +4,7 @@ Routes:
 - POST /auth/register
 - POST /auth/login
 - GET  /auth/me
+- POST /auth/refresh
 - POST /auth/forgot-password
 - POST /auth/reset-password
 """
@@ -31,6 +32,10 @@ from backend.app.schemas.auth import (
 from backend.app.schemas.login import (
     TokenResponse,
     UserLoginRequest,
+)
+from backend.app.security.jwt_tokens import (
+    create_access_token,
+    get_jwt_settings,
 )
 from backend.app.security.rate_limit import (
     enforce_login_rate_limit,
@@ -162,6 +167,34 @@ def read_current_user(
         email=current_user.email,
         role=current_user.role,
         is_active=current_user.is_active,
+    )
+
+
+@router.post(
+    "/refresh",
+    response_model=TokenResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Issue a fresh access token for an active authenticated user",
+)
+def refresh_access_token_endpoint(
+    response: Response,
+    current_user: Annotated[
+        User,
+        Depends(get_current_user),
+    ],
+) -> TokenResponse:
+    """Silently extend an active session without requiring re-login."""
+    config = get_jwt_settings()
+    token = create_access_token(
+        current_user.id,
+        settings=config,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return TokenResponse(
+        access_token=token,
+        token_type="bearer",
+        expires_in=config.access_token_expire_minutes * 60,
     )
 
 

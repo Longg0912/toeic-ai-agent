@@ -192,7 +192,8 @@ def main() -> None:
 
         st.divider()
         render_sidebar_user_card(user, cookies)
-        render_backend_status_block()
+        if is_admin:
+            render_backend_status_block()
 
     # 3. Main Content Area
     current_page = st.session_state["toeic_active_nav"]

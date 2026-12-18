@@ -55,17 +55,22 @@ from backend.app.services.quiz_session_service import (
 )
 from backend.app.services.study_plan_service import (
     ActiveStudyPlanExistsError,
+    StudyPlanCannotCancelError,
     StudyPlanNotActiveError,
+    StudyPlanTaskNotFoundError,
+    StudyPlanTaskNotPendingError,
     StudyPlanNotFoundError,
     StudyPlanNotPausedError,
     StudyPlanUserNotEligibleError,
     StudyPlanUserNotFoundError,
     StudyPlanValidationError,
+    cancel_study_plan,
     complete_study_plan,
     create_study_plan,
     pause_study_plan,
     recommend_study_plan_parameters,
     resume_study_plan,
+    skip_study_plan_task,
 )
 
 
@@ -454,3 +459,77 @@ def adapt_study_plan_endpoint(
             status_code=status.HTTP_409_CONFLICT,
             detail="Only an active study plan can be adapted.",
         ) from None
+
+
+@router.post(
+    "/{plan_id}/cancel",
+    response_model=StudyPlanPublic,
+    summary="Cancel an active or paused study plan",
+)
+def cancel_study_plan_endpoint(
+    plan_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        User,
+        Depends(require_role("student")),
+    ],
+) -> StudyPlanPublic:
+    """Cancel an active or paused study plan owned by the student."""
+    try:
+        plan = cancel_study_plan(
+            db,
+            student_id=current_user.id,
+            plan_id=plan_id,
+        )
+        return StudyPlanPublic.model_validate(plan)
+    except StudyPlanNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Study plan not found.",
+        ) from None
+    except StudyPlanCannotCancelError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from None
+
+
+@router.post(
+    "/{plan_id}/tasks/{task_id}/skip",
+    response_model=StudyPlanTaskPublic,
+    summary="Skip a pending study plan task",
+)
+def skip_study_plan_task_endpoint(
+    plan_id: int,
+    task_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        User,
+        Depends(require_role("student")),
+    ],
+) -> StudyPlanTaskPublic:
+    """Mark one pending task on the student's active plan as skipped."""
+    try:
+        task = skip_study_plan_task(
+            db,
+            student_id=current_user.id,
+            plan_id=plan_id,
+            task_id=task_id,
+        )
+    except (StudyPlanNotFoundError, StudyPlanTaskNotFoundError):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Study plan task not found.",
+        ) from None
+    except (StudyPlanNotActiveError, StudyPlanTaskNotPendingError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from None
+
+    loaded = db.scalar(
+        select(StudyPlanTask)
+        .where(StudyPlanTask.id == task.id)
+        .options(selectinload(StudyPlanTask.skill))
+    )
+    return StudyPlanTaskPublic.model_validate(loaded or task)

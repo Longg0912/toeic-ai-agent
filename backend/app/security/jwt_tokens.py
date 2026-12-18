@@ -85,7 +85,18 @@ def get_jwt_settings() -> JWTSettings:
             "Configure it in the project .env file."
         )
 
-    return JWTSettings(secret_key=secret_key)
+    raw_expire = os.getenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "120").strip()
+    try:
+        expire_minutes = int(raw_expire)
+        if expire_minutes <= 0:
+            expire_minutes = 120
+    except ValueError:
+        expire_minutes = 120
+
+    return JWTSettings(
+        secret_key=secret_key,
+        access_token_expire_minutes=expire_minutes,
+    )
 
 
 def create_access_token(

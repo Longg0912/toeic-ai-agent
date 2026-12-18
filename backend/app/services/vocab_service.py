@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import csv
 import io
+import json
+import os
+import re
 import time
 from typing import Any
 
@@ -492,3 +495,109 @@ def export_vocab_anki_csv(
 
     # UTF-8 with BOM so both Anki and Microsoft Excel display Vietnamese cleanly
     return buffer.getvalue().encode("utf-8-sig")
+
+
+class VocabAutofillError(Exception):
+    """Raised when Gemini AI autofill for a vocabulary word is unavailable or fails."""
+
+
+def predict_sm2_intervals(
+    *,
+    repetition: int,
+    interval_days: int,
+    ease_factor: float,
+) -> dict[str, int]:
+    """Predict next review interval (in days) for each rating without mutating DB."""
+    predictions: dict[str, int] = {"again": 0}
+    for rating, q in (("hard", 3), ("good", 4), ("easy", 5)):
+        new_ease = max(1.3, ease_factor + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02)))
+        new_rep = repetition + 1
+        if new_rep == 1:
+            new_interval = 1 if rating != "easy" else 4
+        elif new_rep == 2:
+            new_interval = 6 if rating != "hard" else 3
+        else:
+            factor = new_ease * (0.8 if rating == "hard" else (1.3 if rating == "easy" else 1.0))
+            new_interval = max(1, round(interval_days * factor))
+        predictions[rating] = new_interval
+    return predictions
+
+
+_AUTOFILL_SYSTEM_INSTRUCTION = """
+Bạn là chuyên gia từ vựng TOEIC Business English cho người Việt.
+Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown) với các trường:
+{
+  "word": "từ/cụm từ tiếng Anh đã chuẩn hóa",
+  "part_of_speech": "noun" | "verb" | "adjective" | "adverb" | "preposition" | "conjunction" | "phrase",
+  "phonetic": "phiên âm IPA chuẩn (ví dụ /ˌriː.ɪmˈbɜːrs.mənt/)",
+  "meaning": "nghĩa tiếng Việt ngắn gọn, sát ngữ cảnh TOEIC công sở",
+  "example": "1 câu ví dụ tiếng Anh bối cảnh công sở TOEIC có chứa từ đó",
+  "note": "mẹo nhớ hoặc collocation hay gặp trong đề TOEIC (1 câu ngắn tiếng Việt)"
+}
+"""
+
+
+def autofill_vocab_with_ai(
+    *,
+    word: str,
+    context: str | None = None,
+) -> dict[str, Any]:
+    """Use Gemini API to auto-populate POS, IPA phonetic, Vietnamese meaning, and TOEIC example."""
+    cleaned_word = word.strip()
+    if not cleaned_word:
+        raise VocabAutofillError("Vui lòng nhập từ tiếng Anh cần tra cứu.")
+
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise VocabAutofillError("Chưa cấu hình GEMINI_API_KEY để tự động điền từ vựng.")
+
+    from google import genai
+    from backend.app.services.gemini_tutor import DEFAULT_GEMINI_MODEL
+
+    model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    ctx_block = (
+        f"\nNgữ cảnh trong bài đọc TOEIC: {context.strip()[:500]}"
+        if context and context.strip()
+        else ""
+    )
+    prompt = f"Từ/cụm từ cần điền thẻ flashcard TOEIC: '{cleaned_word}'.{ctx_block}"
+
+    try:
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model=model,
+            contents=prompt,
+            config={
+                "system_instruction": _AUTOFILL_SYSTEM_INSTRUCTION,
+                "temperature": 0.2,
+                "response_mime_type": "application/json",
+            },
+        )
+        raw = (response.text or "").strip()
+        if raw.startswith("```"):
+            raw = re.sub(r"^```(?:json)?\s*", "", raw)
+            raw = re.sub(r"\s*```$", "", raw)
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start == -1 or end == -1 or end <= start:
+            raise ValueError("Invalid JSON response")
+        parsed = json.loads(raw[start : end + 1])
+        if not isinstance(parsed, dict) or not str(parsed.get("meaning") or "").strip():
+            raise ValueError("Missing meaning in AI response")
+    except Exception as exc:
+        raise VocabAutofillError(
+            "Không thể tự động tra cứu từ này bằng Gemini lúc này. Bạn có thể tự nhập thủ công."
+        ) from exc
+
+    allowed_pos = {"noun", "verb", "adjective", "adverb", "preposition", "conjunction", "phrase"}
+    raw_pos = str(parsed.get("part_of_speech") or "").strip().lower()
+    pos = raw_pos if raw_pos in allowed_pos else "phrase"
+
+    return {
+        "word": str(parsed.get("word") or cleaned_word).strip()[:120],
+        "part_of_speech": pos,
+        "phonetic": str(parsed.get("phonetic") or "").strip()[:100] or None,
+        "meaning": str(parsed.get("meaning") or "").strip()[:500],
+        "example": str(parsed.get("example") or "").strip()[:1000] or None,
+        "note": str(parsed.get("note") or "").strip()[:1000] or None,
+    }

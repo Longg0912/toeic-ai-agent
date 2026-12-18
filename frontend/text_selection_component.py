@@ -64,12 +64,16 @@ def _normalize_selection_event(value: Any) -> dict[str, str] | None:
     if len(event_id) > 80:
         return None
 
-    return {
+    result: dict[str, str] = {
         "selected_text": selected_text,
         "source_type": source_type,
         "surrounding_text": surrounding_text,
         "event_id": event_id,
     }
+    raw_action = value.get("action")
+    if isinstance(raw_action, str) and raw_action.strip() == "save_vocab":
+        result["action"] = "save_vocab"
+    return result
 
 
 def render_text_selection_component(

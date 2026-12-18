@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, selectinload
 
+from typing import Any
+
 from backend.app.db.models import (
     Attempt,
     QuestionSkill,
@@ -784,3 +786,95 @@ def get_dashboard_study_plan(
             for task in upcoming_task_records
         ],
     )
+
+
+def get_dashboard_today_focus(
+    db: Session,
+    *,
+    student_id: int,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Build Today's Focus Hub payload: streak, today/overdue tasks, due SRS, unresolved mistakes."""
+    from backend.app.services.mistake_service import get_mistake_summary
+    from backend.app.services.vocab_service import get_vocab_summary
+
+    student = db.get(User, student_id)
+    if student is None or student.role != "student" or not student.is_active:
+        raise DashboardStudentNotFoundError("Student account not found.")
+
+    profile = db.get(StudentProfile, student_id)
+    tz = _get_student_timezone(profile)
+    ref_today = today or datetime.now(timezone.utc).astimezone(tz).date()
+
+    finished_rows = db.scalars(
+        select(QuizSession.finished_at)
+        .where(
+            QuizSession.user_id == student_id,
+            QuizSession.status == "submitted",
+            QuizSession.finished_at.is_not(None),
+        )
+        .order_by(QuizSession.finished_at.desc())
+    ).all()
+
+    active_dates: set[date] = set()
+    for ts in finished_rows:
+        if ts is None:
+            continue
+        aware = ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts
+        active_dates.add(aware.astimezone(tz).date())
+
+    streak = 0
+    cursor = ref_today if ref_today in active_dates else ref_today - timedelta(days=1)
+    while cursor in active_dates:
+        streak += 1
+        cursor -= timedelta(days=1)
+
+    active_plan = db.scalar(
+        select(StudyPlan).where(
+            StudyPlan.user_id == student_id,
+            StudyPlan.status == "active",
+        )
+    )
+    today_tasks: list[dict[str, Any]] = []
+    if active_plan is not None:
+        task_rows = db.scalars(
+            select(StudyPlanTask)
+            .where(
+                StudyPlanTask.study_plan_id == active_plan.id,
+                StudyPlanTask.status == "pending",
+                StudyPlanTask.scheduled_date <= ref_today,
+            )
+            .options(selectinload(StudyPlanTask.skill))
+            .order_by(StudyPlanTask.scheduled_date.asc(), StudyPlanTask.id.asc())
+            .limit(5)
+        ).all()
+        for t in task_rows:
+            today_tasks.append(
+                {
+                    "id": t.id,
+                    "plan_id": active_plan.id,
+                    "task_type": t.task_type,
+                    "scheduled_date": t.scheduled_date.isoformat(),
+                    "is_overdue": t.scheduled_date < ref_today,
+                    "estimated_minutes": t.estimated_minutes,
+                    "target_question_count": t.target_question_count,
+                    "completion_threshold_percent": t.completion_threshold_percent,
+                    "skill_name": t.skill.name if t.skill is not None else "Kiểm tra tổng hợp",
+                    "skill_code": t.skill.code if t.skill is not None else None,
+                }
+            )
+
+    vocab_summary = get_vocab_summary(db, user_id=student_id)
+    mistake_summary = get_mistake_summary(db, user_id=student_id)
+
+    return {
+        "today_date": ref_today.isoformat(),
+        "study_streak_days": streak,
+        "studied_today": ref_today in active_dates,
+        "active_plan_id": active_plan.id if active_plan is not None else None,
+        "active_plan_title": active_plan.title if active_plan is not None else None,
+        "today_tasks": today_tasks,
+        "due_vocab_count": int(vocab_summary.get("due_count", 0)),
+        "total_vocab_count": int(vocab_summary.get("total_cards", 0)),
+        "unresolved_mistakes_count": int(mistake_summary.get("unresolved_count", 0)),
+    }

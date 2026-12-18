@@ -592,6 +592,30 @@ class StudyPlanAPIClient:
 
         return self._change_plan_status(plan_id, "complete")
 
+    def cancel_study_plan(
+        self,
+        plan_id: int,
+    ) -> dict[str, Any]:
+        """Cancel an active or paused study plan."""
+        return self._change_plan_status(plan_id, "cancel")
+
+    def skip_study_plan_task(
+        self,
+        plan_id: int,
+        task_id: int,
+    ) -> dict[str, Any]:
+        """Mark one pending task on an active study plan as skipped."""
+        self._validate_plan_id(plan_id)
+        if isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0:
+            raise ValueError("task_id phải là số nguyên dương.")
+
+        data = self._request_json(
+            "POST",
+            f"/study-plans/{plan_id}/tasks/{task_id}/skip",
+        )
+        self._validate_task_response(data)
+        return data
+
     def adapt_study_plan(
         self,
         plan_id: int,
@@ -632,7 +656,7 @@ class StudyPlanAPIClient:
 
         self._validate_plan_id(plan_id)
 
-        if action not in {"pause", "resume", "complete"}:
+        if action not in {"pause", "resume", "complete", "cancel"}:
             raise ValueError("Thao tác trạng thái kế hoạch không hợp lệ.")
 
         data = self._request_json(

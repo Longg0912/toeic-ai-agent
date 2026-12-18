@@ -6,10 +6,11 @@ import html as html_lib
 import io
 import re
 from collections import Counter
+import time
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import text, select
 from sqlalchemy.orm import Session, selectinload
 
 from backend.app.db.models import (
@@ -161,6 +162,7 @@ def list_user_mistakes(
 ) -> dict[str, Any]:
     """Return a filtered list of the user's missed questions."""
     records = _collect_user_mistake_records(session, user_id=user_id)
+    notes_map = _load_user_mistake_notes(session, user_id=user_id)
 
     filtered: list[dict[str, Any]] = []
     for rec in records:
@@ -191,6 +193,8 @@ def list_user_mistakes(
                 "correct_option_key": rec["correct_option_key"],
                 "is_resolved": is_resolved,
                 "last_attempted_at": rec["last_attempted_at"],
+                "reason_tag": notes_map.get(rec["question_id"], {}).get("reason_tag"),
+                "personal_note": notes_map.get(rec["question_id"], {}).get("personal_note"),
             }
         )
 
@@ -609,3 +613,110 @@ def export_mistakes_docx(
     out = io.BytesIO()
     doc.save(out)
     return out.getvalue()
+
+
+ALLOWED_MISTAKE_REASONS: frozenset[str] = frozenset(
+    {
+        "careless_reading",
+        "vocabulary_gap",
+        "grammar_gap",
+        "paraphrase_trap",
+        "time_pressure",
+        "other",
+    }
+)
+
+
+def _ensure_mistake_notes_table(session: Session) -> None:
+    cols = session.execute(text("PRAGMA table_info(mistake_notes)")).fetchall()
+    if cols:
+        return
+    session.execute(
+        text(
+            """
+            CREATE TABLE IF NOT EXISTS mistake_notes (
+                user_id INTEGER NOT NULL,
+                question_id INTEGER NOT NULL,
+                reason_tag TEXT,
+                personal_note TEXT,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (user_id, question_id)
+            )
+            """
+        )
+    )
+
+
+def _load_user_mistake_notes(
+    session: Session,
+    *,
+    user_id: int,
+) -> dict[int, dict[str, str | None]]:
+    cols = session.execute(text("PRAGMA table_info(mistake_notes)")).fetchall()
+    if not cols:
+        return {}
+    rows = session.execute(
+        text(
+            """
+            SELECT question_id, reason_tag, personal_note
+            FROM mistake_notes
+            WHERE user_id = :user_id
+            """
+        ),
+        {"user_id": user_id},
+    ).fetchall()
+    return {
+        int(row[0]): {
+            "reason_tag": row[1],
+            "personal_note": row[2],
+        }
+        for row in rows
+    }
+
+
+def upsert_mistake_note(
+    session: Session,
+    *,
+    user_id: int,
+    question_id: int,
+    reason_tag: str | None = None,
+    personal_note: str | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Save or update a student's mistake reflection tag and note for one question."""
+    _ensure_mistake_notes_table(session)
+    clean_reason = reason_tag.strip() if isinstance(reason_tag, str) and reason_tag.strip() else None
+    if clean_reason is not None and clean_reason not in ALLOWED_MISTAKE_REASONS:
+        raise ValueError("Invalid mistake reason tag.")
+    clean_note = (
+        personal_note.strip()[:500]
+        if isinstance(personal_note, str) and personal_note.strip()
+        else None
+    )
+    updated_at = time.time() if now is None else now
+    session.execute(
+        text(
+            """
+            INSERT INTO mistake_notes (user_id, question_id, reason_tag, personal_note, updated_at)
+            VALUES (:user_id, :question_id, :reason_tag, :personal_note, :updated_at)
+            ON CONFLICT(user_id, question_id) DO UPDATE SET
+                reason_tag = excluded.reason_tag,
+                personal_note = excluded.personal_note,
+                updated_at = excluded.updated_at
+            """
+        ),
+        {
+            "user_id": user_id,
+            "question_id": question_id,
+            "reason_tag": clean_reason,
+            "personal_note": clean_note,
+            "updated_at": updated_at,
+        },
+    )
+    session.commit()
+    return {
+        "question_id": question_id,
+        "reason_tag": clean_reason,
+        "personal_note": clean_note,
+        "updated_at": updated_at,
+    }

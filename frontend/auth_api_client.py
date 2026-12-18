@@ -4,6 +4,7 @@ Supported operations:
 - POST /auth/register
 - POST /auth/login
 - GET  /auth/me
+- POST /auth/refresh
 - POST /auth/forgot-password
 - POST /auth/reset-password
 
@@ -386,6 +387,30 @@ class AuthAPIClient:
         )
 
         return _parse_public_user(data)
+
+    def refresh_token(
+        self,
+        access_token: str,
+    ) -> LoginResult:
+        """Call POST /auth/refresh to silently extend an active session."""
+
+        if (
+            not isinstance(access_token, str)
+            or not access_token.strip()
+        ):
+            raise AuthAPIError(
+                "Bạn cần đăng nhập để tiếp tục.",
+                status_code=401,
+            )
+
+        data = self._request_json(
+            "POST",
+            "/auth/refresh",
+            expected_status=200,
+            access_token=access_token,
+        )
+
+        return _parse_login_result(data)
 
     def request_password_reset(
         self,

@@ -641,6 +641,23 @@ def render_authentication(
                 )
 
             else:
+                # Silently extend JWT when under 20 minutes remain so 75-min Full Tests never 401.
+                expires_at_val = st.session_state.get(EXPIRES_AT_KEY)
+                if (
+                    isinstance(expires_at_val, (int, float))
+                    and (expires_at_val - time.time()) < 1200
+                    and hasattr(client, "refresh_token")
+                ):
+                    try:
+                        refreshed = client.refresh_token(token)
+                        save_auth_session(
+                            st.session_state,
+                            refreshed,
+                            cookies=cookies,
+                        )
+                    except AuthAPIError:
+                        pass
+
                 if compact_header:
                     return (user, cookies)
                 _render_profile(user, cookies)

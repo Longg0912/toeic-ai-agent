@@ -90,6 +90,157 @@ def _render_vocab_srs_reminder(summary: dict[str, Any] | None) -> None:
                 st.rerun()
 
 
+def _fetch_today_focus(
+    api_base_url: str,
+    token: str,
+) -> dict[str, Any] | None:
+    """Best-effort fetch of Today's Focus Hub checklist (skipped on testserver)."""
+    if not api_base_url or "testserver" in api_base_url:
+        return None
+    try:
+        with httpx.Client(
+            base_url=api_base_url.rstrip("/"),
+            timeout=3.0,
+            trust_env=False,
+        ) as client:
+            resp = client.get(
+                "/dashboard/today-focus",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                },
+            )
+        if resp.status_code == 200:
+            payload = resp.json()
+            if isinstance(payload, dict):
+                return payload
+    except Exception:
+        return None
+    return None
+
+
+def _render_today_focus_hub(
+    focus: dict[str, Any] | None,
+    api_base_url: str,
+    token: str,
+) -> None:
+    """Render an actionable 'Học gì hôm nay?' hub right at the top of the Dashboard."""
+    if not focus:
+        return
+
+    from frontend.quiz_api_client import QuizAPIClient, QuizAPIError
+    from frontend.quiz_ui import ACTIVE_QUIZ_KEY, DETAIL_KEY, RESULT_KEY
+
+    streak = int(focus.get("study_streak_days", 0))
+    studied_today = bool(focus.get("studied_today", False))
+    today_tasks = focus.get("today_tasks") or []
+    due_vocab = int(focus.get("due_vocab_count", 0))
+    unresolved_mistakes = int(focus.get("unresolved_mistakes_count", 0))
+
+    with st.container(border=True):
+        h1, h2 = st.columns([2.5, 1])
+        with h1:
+            st.markdown("#### Học gì hôm nay?")
+            st.caption(
+                f"Chuỗi ngày học liên tiếp: **{streak} ngày** "
+                + ("(Đã học hôm nay)" if studied_today else "(Hoàn thành 1 bài hôm nay để giữ chuỗi)")
+            )
+        with h2:
+            if st.button(
+                "Mở Lộ trình học",
+                key="today_hub_goto_planner",
+                use_container_width=True,
+            ):
+                st.session_state["toeic_active_nav"] = "planner"
+                st.rerun()
+
+        if today_tasks:
+            task_labels = {"practice": "Luyện tập", "review": "Ôn tập", "quiz": "Kiểm tra"}
+            for t in today_tasks[:3]:
+                tid = t["id"]
+                pid = t["plan_id"]
+                badge = "Quá hạn" if t.get("is_overdue") else "Hôm nay"
+                c_info, c_start, c_skip = st.columns([2.8, 1.1, 0.9])
+                with c_info:
+                    st.markdown(
+                        f"**[{badge}] {task_labels.get(t['task_type'], t['task_type'])} · {t['skill_name']}**"
+                    )
+                    st.caption(
+                        f"{t['target_question_count']} câu · {t['estimated_minutes']} phút · "
+                        f"Ngưỡng đạt {t['completion_threshold_percent']}%"
+                    )
+                with c_start:
+                    if st.button(
+                        "Bắt đầu ngay",
+                        key=f"today_hub_start_{pid}_{tid}",
+                        type="primary",
+                        use_container_width=True,
+                    ):
+                        try:
+                            with QuizAPIClient(base_url=api_base_url, access_token=token) as qc:
+                                session_data = qc.create_session_for_study_plan_task(pid, tid)
+                            st.session_state[ACTIVE_QUIZ_KEY] = session_data
+                            st.session_state[RESULT_KEY] = None
+                            st.session_state[DETAIL_KEY] = None
+                            st.session_state["toeic_active_nav"] = "quiz"
+                            st.rerun()
+                        except (QuizAPIError, ValueError) as exc:
+                            st.error(str(exc))
+                with c_skip:
+                    if st.button(
+                        "Bỏ qua",
+                        key=f"today_hub_skip_{pid}_{tid}",
+                        use_container_width=True,
+                    ):
+                        try:
+                            with httpx.Client(
+                                base_url=api_base_url.rstrip("/"),
+                                timeout=8.0,
+                                trust_env=False,
+                            ) as hc:
+                                resp = hc.post(
+                                    f"/study-plans/{pid}/tasks/{tid}/skip",
+                                    headers={"Authorization": f"Bearer {token}"},
+                                )
+                            if resp.status_code == 200:
+                                st.rerun()
+                            else:
+                                st.error("Không thể bỏ qua nhiệm vụ lúc này.")
+                        except Exception:
+                            st.error("Không thể kết nối Backend.")
+        elif focus.get("active_plan_id"):
+            st.success("Bạn đã hoàn thành toàn bộ nhiệm vụ đến hạn hôm nay của lộ trình!")
+        else:
+            st.info("Chưa có lộ trình đang hoạt động. Bạn có thể thi đầu vào 100 câu Reading để tạo lộ trình ngay.")
+
+        q1, q2, q3 = st.columns(3)
+        with q1:
+            if st.button(
+                f"Ôn từ vựng SRS ({due_vocab} thẻ đến hạn)",
+                key="today_hub_vocab",
+                use_container_width=True,
+                type="primary" if due_vocab > 0 else "secondary",
+            ):
+                st.session_state["toeic_active_nav"] = "vocab"
+                st.rerun()
+        with q2:
+            if st.button(
+                f"Ôn sổ tay lỗi sai ({unresolved_mistakes} câu)",
+                key="today_hub_mistakes",
+                use_container_width=True,
+            ):
+                st.session_state["toeic_active_nav"] = "mistakes"
+                st.rerun()
+        with q3:
+            if st.button(
+                "Luyện nhanh / Thi thử",
+                key="today_hub_quiz",
+                use_container_width=True,
+            ):
+                st.session_state["toeic_active_nav"] = "quiz"
+                st.rerun()
+
+
 def _render_overview(data: dict[str, Any]) -> None:
     """Render high-level learning statistics."""
 
@@ -487,8 +638,12 @@ def render_dashboard_interface(
         st.error(str(error))
         return
 
-    vocab_summary = _fetch_vocab_srs_summary(api_base_url, token)
-    _render_vocab_srs_reminder(vocab_summary)
+    today_focus = _fetch_today_focus(api_base_url, token)
+    _render_today_focus_hub(today_focus, api_base_url, token)
+
+    if today_focus is None:
+        vocab_summary = _fetch_vocab_srs_summary(api_base_url, token)
+        _render_vocab_srs_reminder(vocab_summary)
 
     _render_overview(overview)
 

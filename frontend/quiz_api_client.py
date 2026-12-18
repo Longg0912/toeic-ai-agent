@@ -339,3 +339,27 @@ class QuizAPIClient:
             "GET",
             f"/quiz-sessions/{session_id}",
         )
+
+
+    def get_draft(self, session_id: int) -> dict[str, Any]:
+        """Fetch saved draft answers & flagged item IDs for an in-progress session."""
+        self._validate_session_id(session_id)
+        return self._request("GET", f"/quiz-sessions/{session_id}/draft")
+
+    def save_draft(
+        self,
+        session_id: int,
+        *,
+        answers: dict[str, str],
+        flagged_item_ids: list[int],
+    ) -> dict[str, Any]:
+        """Persist draft answers & flagged item IDs for an in-progress session."""
+        self._validate_session_id(session_id)
+        return self._request(
+            "PUT",
+            f"/quiz-sessions/{session_id}/draft",
+            json_body={
+                "answers": answers,
+                "flagged_item_ids": flagged_item_ids,
+            },
+        )

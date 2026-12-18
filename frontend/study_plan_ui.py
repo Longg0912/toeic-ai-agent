@@ -717,7 +717,41 @@ def _render_plan_detail(
     st.divider()
     st.markdown("#### Thực hiện nhiệm vụ")
 
-    for task in tasks:
+    today_iso = date.today().isoformat()
+    week_end_iso = (date.today() + timedelta(days=6)).isoformat()
+    filter_choices = [
+        "Tất cả nhiệm vụ",
+        "Hôm nay & Quá hạn",
+        "7 ngày tới (Chưa hoàn thành)",
+        "Tất cả chưa hoàn thành",
+    ]
+    default_filter_idx = 2 if len(tasks) > 10 else 0
+    selected_task_filter = st.selectbox(
+        "Lọc danh sách nhiệm vụ",
+        options=filter_choices,
+        index=default_filter_idx,
+        key=f"toeic_plan_task_filter_{plan_id}",
+    )
+
+    if selected_task_filter == "Hôm nay & Quá hạn":
+        visible_tasks = [
+            t for t in tasks
+            if t["status"] == "pending" and t["scheduled_date"] <= today_iso
+        ]
+    elif selected_task_filter == "7 ngày tới (Chưa hoàn thành)":
+        visible_tasks = [
+            t for t in tasks
+            if t["status"] == "pending" and t["scheduled_date"] <= week_end_iso
+        ]
+    elif selected_task_filter == "Tất cả chưa hoàn thành":
+        visible_tasks = [t for t in tasks if t["status"] == "pending"]
+    else:
+        visible_tasks = tasks
+
+    if not visible_tasks:
+        st.info("Không có nhiệm vụ nào khớp bộ lọc hiện tại.")
+
+    for task in visible_tasks:
         task_id = task["id"]
         task_status = task["status"]
         task_type = TASK_TYPE_LABELS[task["task_type"]]
@@ -762,18 +796,41 @@ def _render_plan_detail(
                     "Hãy hoàn thành bài đó trước."
                 )
 
-            elif st.button(
-                "Bắt đầu luyện tập",
-                key=f"toeic_start_task_quiz_{plan_id}_{task_id}",
-                type="primary",
-                width="stretch",
-            ):
-                _start_task_quiz(
-                    api_base_url=api_base_url,
-                    token=token,
-                    plan_id=plan_id,
-                    task_id=task_id,
-                )
+            else:
+                has_skip = hasattr(client, "skip_study_plan_task")
+                if has_skip:
+                    c_start, c_skip = st.columns([3, 1])
+                else:
+                    c_start, c_skip = st.container(), None
+
+                with c_start:
+                    if st.button(
+                        "Bắt đầu luyện tập",
+                        key=f"toeic_start_task_quiz_{plan_id}_{task_id}",
+                        type="primary",
+                        width="stretch",
+                    ):
+                        _start_task_quiz(
+                            api_base_url=api_base_url,
+                            token=token,
+                            plan_id=plan_id,
+                            task_id=task_id,
+                        )
+
+                if c_skip is not None:
+                    with c_skip:
+                        if st.button(
+                            "Bỏ qua",
+                            key=f"toeic_skip_task_{plan_id}_{task_id}",
+                            width="stretch",
+                        ):
+                            try:
+                                client.skip_study_plan_task(plan_id, task_id)
+                            except (StudyPlanAPIError, ValueError) as error:
+                                st.error(str(error))
+                            else:
+                                st.info("Đã bỏ qua nhiệm vụ này.")
+                                st.rerun()
 
 
 def _run_lifecycle_action(
@@ -879,6 +936,39 @@ def _render_lifecycle_actions(
             ):
                 st.session_state[f"toeic_confirm_complete_{plan_id}"] = False
                 st.rerun()
+
+        if hasattr(client, "cancel_study_plan"):
+            if st.button(
+                "Hủy kế hoạch này",
+                key=f"toeic_cancel_plan_btn_{plan_id}",
+            ):
+                st.session_state[f"toeic_confirm_cancel_plan_{plan_id}"] = True
+
+            if st.session_state.get(f"toeic_confirm_cancel_plan_{plan_id}", False):
+                st.warning(
+                    "Bạn có chắc chắn muốn hủy kế hoạch này? "
+                    "Sau khi hủy, bạn có thể tạo kế hoạch mới ngay lập tức."
+                )
+                cc1, cc2 = st.columns(2)
+                if cc1.button(
+                    "Xác nhận hủy kế hoạch",
+                    key=f"toeic_confirm_cancel_plan_yes_{plan_id}",
+                    type="primary",
+                    width="stretch",
+                ):
+                    st.session_state[f"toeic_confirm_cancel_plan_{plan_id}"] = False
+                    _run_lifecycle_action(
+                        client.cancel_study_plan,
+                        plan_id,
+                        "Đã hủy kế hoạch học tập.",
+                    )
+                if cc2.button(
+                    "Giữ lại kế hoạch",
+                    key=f"toeic_confirm_cancel_plan_no_{plan_id}",
+                    width="stretch",
+                ):
+                    st.session_state[f"toeic_confirm_cancel_plan_{plan_id}"] = False
+                    st.rerun()
 
     elif status == "paused":
         if st.button(
