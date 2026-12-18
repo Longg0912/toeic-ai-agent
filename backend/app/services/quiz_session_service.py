@@ -28,6 +28,7 @@ from backend.app.schemas.quiz_sessions import (
 )
 from backend.app.services.question_generator_service import (
     generate_missing_part5_questions,
+    generate_missing_passage_questions,
 )
 
 
@@ -162,20 +163,28 @@ def _select_questions_for_part(
         db.scalar(select(func.count(Question.id)).where(*filters)) or 0
     )
 
-    # Always auto-generate missing Part 5 questions directly into the approved public bank
-    # when running outside pytest so students never hit "insufficient questions".
+    # Always auto-generate missing Part 5, 6, or 7 questions directly into the approved
+    # public bank when running outside pytest so students never hit "insufficient questions".
     if (
         total_available < question_count
-        and part == 5
+        and part in (5, 6, 7)
         and allow_ai_generation
         and not os.getenv("PYTEST_CURRENT_TEST")
     ):
         missing = question_count - total_available
-        generated = generate_missing_part5_questions(
-            db,
-            needed_count=missing,
-            skill_code=skill_code,
-        )
+        if part == 5:
+            generated = generate_missing_part5_questions(
+                db,
+                needed_count=missing,
+                skill_code=skill_code,
+            )
+        else:
+            generated = generate_missing_passage_questions(
+                db,
+                part=part,
+                needed_count=missing,
+                skill_code=skill_code,
+            )
         if generated:
             total_available = (
                 db.scalar(select(func.count(Question.id)).where(*filters)) or 0
