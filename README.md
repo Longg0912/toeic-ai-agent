@@ -79,12 +79,14 @@ toeic-ai-agent/
 ### Cách 1: Chạy trực tiếp trên Windows / PowerShell
 
 ```powershell
-cd D:	oeic-ai-agent
+cd D:\toeic-ai-agent
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 Copy-Item .env.example .env
+alembic upgrade head
+python scripts/seed_full_bank.py
 ```
 
 Điền `JWT_SECRET_KEY`, `TOEIC_COOKIE_PASSWORD`, `GEMINI_API_KEY` và thông tin `SMTP_*` vào `.env`, sau đó mở **2 cửa sổ PowerShell**:
