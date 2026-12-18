@@ -340,6 +340,96 @@ class StudyPlanAPIClient:
 
         return data
 
+    def get_placement_summary(self) -> dict[str, Any]:
+        """Return latest 100-question Reading placement assessment and baseline score."""
+        return self._request_json(
+            "GET",
+            "/study-plans/placement-summary",
+        )
+
+    def start_placement_test(self) -> dict[str, Any]:
+        """Create a Full 100-question TOEIC Reading placement test (75 minutes)."""
+        try:
+            response = self._client.post(
+                "/study-plans/placement-test/start",
+                timeout=60.0,
+            )
+        except httpx.TimeoutException as exc:
+            raise StudyPlanAPIError(
+                "Backend phản hồi quá chậm khi tạo bài thi đầu vào. Vui lòng thử lại."
+            ) from exc
+        except httpx.RequestError as exc:
+            raise StudyPlanAPIError(
+                "Không thể kết nối tới backend. "
+                "Hãy kiểm tra xem FastAPI đã chạy chưa."
+            ) from exc
+
+        if response.status_code != 201:
+            raise self._build_error(response)
+
+        try:
+            data = response.json()
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise StudyPlanAPIError(
+                "Backend trả về dữ liệu JSON không hợp lệ.",
+                status_code=response.status_code,
+            ) from exc
+
+        if not isinstance(data, dict):
+            raise StudyPlanAPIError(
+                "Backend trả về cấu trúc dữ liệu không hợp lệ.",
+                status_code=response.status_code,
+            )
+        return data
+
+    def recommend_study_plan(
+        self,
+        *,
+        target_score: int,
+        start_date: date,
+        end_date: date,
+        current_score: int | None = None,
+        daily_minutes: int | None = None,
+    ) -> dict[str, Any]:
+        """Request dynamic daily-minutes & band roadmap recommendation."""
+        if (
+            isinstance(target_score, bool)
+            or not isinstance(target_score, int)
+            or not 0 <= target_score <= 495
+        ):
+            raise ValueError(
+                "target_score phải là số nguyên từ 0 đến 495 (thang điểm Reading)."
+            )
+        if current_score is not None and (
+            isinstance(current_score, bool)
+            or not isinstance(current_score, int)
+            or not 0 <= current_score <= 495
+        ):
+            raise ValueError(
+                "current_score phải là số nguyên từ 0 đến 495."
+            )
+        self._validate_date(start_date, "start_date")
+        self._validate_date(end_date, "end_date")
+        if end_date < start_date:
+            raise ValueError("end_date không được trước start_date.")
+
+        payload: dict[str, Any] = {
+            "target_score": target_score,
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+        }
+        if current_score is not None:
+            payload["current_score"] = current_score
+        if daily_minutes is not None:
+            payload["daily_minutes"] = daily_minutes
+
+        return self._request_json(
+            "POST",
+            "/study-plans/recommend",
+            payload=payload,
+            expected_status=200,
+        )
+
     def create_study_plan(
         self,
         title: str,
@@ -347,8 +437,9 @@ class StudyPlanAPIClient:
         start_date: date,
         end_date: date,
         daily_minutes: int,
+        current_score: int | None = None,
     ) -> dict[str, Any]:
-        """Create a personalized study plan."""
+        """Create a personalized TOEIC Reading (0-495) study plan."""
 
         if not isinstance(title, str) or not title.strip():
             raise ValueError("title không được để trống.")
@@ -359,10 +450,19 @@ class StudyPlanAPIClient:
         if (
             isinstance(target_score, bool)
             or not isinstance(target_score, int)
-            or not 0 <= target_score <= 990
+            or not 0 <= target_score <= 495
         ):
             raise ValueError(
-                "target_score phải là số nguyên từ 0 đến 990."
+                "target_score phải là số nguyên từ 0 đến 495 (thang điểm Reading)."
+            )
+
+        if current_score is not None and (
+            isinstance(current_score, bool)
+            or not isinstance(current_score, int)
+            or not 0 <= current_score <= 495
+        ):
+            raise ValueError(
+                "current_score phải là số nguyên từ 0 đến 495."
             )
 
         self._validate_date(start_date, "start_date")
@@ -382,16 +482,20 @@ class StudyPlanAPIClient:
                 "daily_minutes phải là số nguyên dương."
             )
 
+        payload: dict[str, Any] = {
+            "title": title.strip(),
+            "target_score": target_score,
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "daily_minutes": daily_minutes,
+        }
+        if current_score is not None:
+            payload["current_score"] = current_score
+
         data = self._request_json(
             "POST",
             "/study-plans",
-            payload={
-                "title": title.strip(),
-                "target_score": target_score,
-                "start_date": start_date.isoformat(),
-                "end_date": end_date.isoformat(),
-                "daily_minutes": daily_minutes,
-            },
+            payload=payload,
             expected_status=201,
         )
 

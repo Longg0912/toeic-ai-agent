@@ -141,7 +141,7 @@ def create_plan(
         db,
         student_id=student_id,
         title="Adaptive TOEIC Plan",
-        target_score=750,
+        target_score=350,
         start_date=date(2026, 11, 16),
         end_date=date(2026, 11, 22),
         daily_minutes=30,

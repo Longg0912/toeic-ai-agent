@@ -100,9 +100,16 @@ def _render_overview(data: dict[str, Any]) -> None:
 
     col1, col2, col3 = st.columns(3)
 
+    if target_score is None:
+        target_display = "Chưa đặt"
+    elif target_score > 495:
+        target_display = f"{target_score} (thang cũ)"
+    else:
+        target_display = f"{target_score}/495"
+
     col1.metric(
-        "Điểm TOEIC mục tiêu",
-        target_score if target_score is not None else "Chưa đặt",
+        "Điểm TOEIC Reading mục tiêu",
+        target_display,
     )
 
     col2.metric(

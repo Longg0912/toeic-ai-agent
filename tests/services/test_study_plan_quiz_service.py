@@ -67,7 +67,7 @@ def create_plan(
         db,
         student_id=user_id,
         title="Test TOEIC Plan",
-        target_score=750,
+        target_score=350,
         start_date=start,
         end_date=start + timedelta(days=6),
         daily_minutes=30,

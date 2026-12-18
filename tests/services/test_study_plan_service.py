@@ -142,7 +142,7 @@ def create_plan(
         db,
         student_id=student_id,
         title="My TOEIC Study Plan",
-        target_score=750,
+        target_score=350,
         start_date=start,
         end_date=end_date or start + timedelta(days=6),
         daily_minutes=daily_minutes,
@@ -164,7 +164,7 @@ def test_create_study_plan_success(
     assert plan.id > 0
     assert plan.user_id == user.id
     assert plan.title == "My TOEIC Study Plan"
-    assert plan.target_score == 750
+    assert plan.target_score == 350
     assert plan.daily_minutes == 30
     assert plan.status == "active"
 
@@ -553,7 +553,7 @@ def test_missing_student_is_rejected(
         {"title": "   "},
         {"title": "x" * 201},
         {"target_score": -1},
-        {"target_score": 991},
+        {"target_score": 496},
         {"target_score": True},
         {"daily_minutes": 0},
         {"daily_minutes": -5},
@@ -571,7 +571,7 @@ def test_invalid_plan_input_is_rejected(
 
     arguments = {
         "title": "Valid Plan",
-        "target_score": 750,
+        "target_score": 350,
         "start_date": date(2026, 11, 16),
         "end_date": date(2026, 11, 22),
         "daily_minutes": 30,

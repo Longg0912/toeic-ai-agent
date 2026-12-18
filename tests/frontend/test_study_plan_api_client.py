@@ -21,7 +21,7 @@ def make_plan(
     return {
         "id": plan_id,
         "title": "TOEIC 800",
-        "target_score": 800,
+        "target_score": 380,
         "start_date": "2026-11-21",
         "end_date": "2026-12-21",
         "daily_minutes": 60,
@@ -142,7 +142,7 @@ def test_create_study_plan_success():
 
         assert payload == {
             "title": "TOEIC 800",
-            "target_score": 800,
+            "target_score": 380,
             "start_date": "2026-11-21",
             "end_date": "2026-12-21",
             "daily_minutes": 60,
@@ -156,7 +156,7 @@ def test_create_study_plan_success():
     with make_client(handler) as client:
         result = client.create_study_plan(
             title="TOEIC 800",
-            target_score=800,
+            target_score=380,
             start_date=date(2026, 11, 21),
             end_date=date(2026, 12, 21),
             daily_minutes=60,
@@ -177,7 +177,7 @@ def test_create_study_plan_rejects_invalid_title(title):
         with pytest.raises(ValueError):
             client.create_study_plan(
                 title=title,
-                target_score=800,
+                target_score=380,
                 start_date=date(2026, 11, 21),
                 end_date=date(2026, 12, 21),
                 daily_minutes=60,
@@ -186,7 +186,7 @@ def test_create_study_plan_rejects_invalid_title(title):
 
 @pytest.mark.parametrize(
     "target_score",
-    [-1, 991, True, 800.5],
+    [-1, 496, True, 380.5],
 )
 def test_create_study_plan_rejects_invalid_target_score(
     target_score,
@@ -217,7 +217,7 @@ def test_create_study_plan_rejects_invalid_daily_minutes(
         with pytest.raises(ValueError):
             client.create_study_plan(
                 title="TOEIC 800",
-                target_score=800,
+                target_score=380,
                 start_date=date(2026, 11, 21),
                 end_date=date(2026, 12, 21),
                 daily_minutes=daily_minutes,
@@ -231,7 +231,7 @@ def test_create_study_plan_rejects_reversed_dates():
         with pytest.raises(ValueError):
             client.create_study_plan(
                 title="TOEIC 800",
-                target_score=800,
+                target_score=380,
                 start_date=date(2026, 12, 21),
                 end_date=date(2026, 11, 21),
                 daily_minutes=60,
@@ -247,7 +247,7 @@ def test_create_study_plan_rejects_datetime_instead_of_date():
         with pytest.raises(ValueError):
             client.create_study_plan(
                 title="TOEIC 800",
-                target_score=800,
+                target_score=380,
                 start_date=datetime(2026, 11, 21),
                 end_date=date(2026, 12, 21),
                 daily_minutes=60,
@@ -515,7 +515,7 @@ def test_invalid_plan_response_is_rejected():
         with pytest.raises(StudyPlanAPIError):
             client.create_study_plan(
                 title="TOEIC 800",
-                target_score=800,
+                target_score=380,
                 start_date=date(2026, 11, 21),
                 end_date=date(2026, 12, 21),
                 daily_minutes=60,

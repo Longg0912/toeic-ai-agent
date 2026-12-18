@@ -182,8 +182,11 @@ def _render_create_form(api_base_url: str, token: str) -> None:
 
     with col_full:
         with st.container(border=True):
-            st.markdown("**Full Test Reading (100 câu · 75 phút)**")
-            st.caption("30 câu Part 5 + 16 câu Part 6 + 54 câu Part 7 chuẩn cấu trúc ETS.")
+            st.markdown("**Full Test Reading / Thi đầu vào (100 câu · 75 phút)**")
+            st.caption(
+                "30 câu Part 5 + 16 câu Part 6 + 54 câu Part 7 chuẩn cấu trúc ETS. "
+                "Kết quả tự động lưu làm điểm đầu vào để xây dựng Lộ trình học."
+            )
             if st.button(
                 "Bắt đầu Full Test Reading (100 câu)",
                 key="toeic_start_full_reading_test",
@@ -955,6 +958,37 @@ def _render_result(
         )
     )
     st.caption(f"Mã bài luyện: {result['session_id']} · {calibration_note}")
+
+    if total >= 100:
+        part_counts: dict[int, list[int]] = {}
+        for item in result.get("items", []):
+            p = int(item.get("part", 5))
+            bucket = part_counts.setdefault(p, [0, 0])
+            bucket[0] += 1
+            if item.get("is_correct"):
+                bucket[1] += 1
+
+        with st.container(border=True):
+            st.success(
+                f"Đã lưu kết quả Đánh giá đầu vào Reading: **{est_score}/495 ({score_info['band_label']})**."
+            )
+            if part_counts:
+                p_cols = st.columns(len(part_counts))
+                for col, p_num in zip(p_cols, sorted(part_counts.keys())):
+                    tot_p, cor_p = part_counts[p_num]
+                    pct_p = round(cor_p / tot_p * 100.0, 1) if tot_p else 0.0
+                    col.metric(f"Part {p_num}", f"{cor_p}/{tot_p} ({pct_p}%)")
+
+            if st.button(
+                "Tạo lộ trình học từ điểm đầu vào này",
+                key=f"toeic_create_plan_from_placement_{result['session_id']}",
+                type="primary",
+                use_container_width=True,
+            ):
+                st.session_state["toeic_plan_current_score"] = int(est_score)
+                st.session_state.pop("toeic_plan_rec_sig", None)
+                st.session_state["toeic_active_nav"] = "planner"
+                st.rerun()
 
     _render_review_items(
         result.get("items", []),

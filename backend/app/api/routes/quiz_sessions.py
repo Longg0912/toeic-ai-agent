@@ -35,6 +35,12 @@ from backend.app.services.quiz_session_service import (
     create_mini_reading_test_for_user,
     create_quiz_session_for_user,
 )
+from backend.app.services.placement_service import (
+    record_placement_assessment_from_submission,
+)
+from backend.app.services.study_plan_service import (
+    resolve_part_for_skill_code,
+)
 from backend.app.services.toeic_scoring import (
     estimate_toeic_reading_score,
 )
@@ -189,14 +195,16 @@ def create_study_plan_task_quiz_session(
             },
         )
 
-    # Derive the skill from the database, never from client input.
+    # Derive the skill and matching Reading part (5/6/7) from the database.
     skill_code = task.skill.code if task.skill is not None else None
+    resolved_part = resolve_part_for_skill_code(skill_code)
 
     try:
         return create_quiz_session_for_user(
             db,
             user_id=current_user.id,
             question_count=question_count,
+            part=resolved_part,
             skill_code=skill_code,
             study_plan_task_id=task.id,
         )
@@ -381,6 +389,23 @@ def submit_quiz_session(
             correct_count=correct_count,
             total_questions=total_questions,
         )
+
+    if total_questions >= 100:
+        record_placement_assessment_from_submission(
+            db,
+            user_id=current_user.id,
+            quiz_session_id=quiz_session.id,
+            result_items=[
+                {
+                    "part": item.part,
+                    "is_correct": item.is_correct,
+                    "skill_codes": item.skill_codes,
+                }
+                for item in result_items
+            ],
+            score_info=score_info,
+        )
+
     try:
         db.commit()
     except IntegrityError as exc:

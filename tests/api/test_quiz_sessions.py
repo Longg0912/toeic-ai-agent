@@ -1,4 +1,4 @@
-﻿
+
 """Integration tests for POST /quiz-sessions."""
 
 from collections.abc import Iterator
@@ -228,7 +228,7 @@ def _create_study_plan_task(
             session,
             student_id=user.id,
             title="Quiz Integration Test Plan",
-            target_score=750,
+            target_score=350,
             start_date=date(2026, 12, 1),
             end_date=date(2026, 12, 1),
             daily_minutes=30,
@@ -1006,7 +1006,7 @@ def test_create_study_plan_quiz_rejects_another_users_plan(
             session,
             student_id=another_user.id,
             title="Another user's plan",
-            target_score=750,
+            target_score=350,
             start_date=date(2026, 12, 1),
             end_date=date(2026, 12, 1),
             daily_minutes=30,

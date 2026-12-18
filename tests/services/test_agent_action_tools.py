@@ -120,34 +120,34 @@ def test_update_target_score_tool_creates_updates_and_validates() -> None:
         # Creates profile if missing
         first = TUTOR_TOOL_REGISTRY.execute(
             name="update_target_score",
-            arguments={"target_score": 750},
+            arguments={"target_score": 350},
             db=db,
             student_id=user.id,
         )
         assert first["updated"] is True
         assert first["previous_target_score"] is None
-        assert first["target_score"] == 750
+        assert first["target_score"] == 350
 
         # Updates existing profile
         second = TUTOR_TOOL_REGISTRY.execute(
             name="update_target_score",
-            arguments={"target_score": 850},
+            arguments={"target_score": 420},
             db=db,
             student_id=user.id,
         )
         assert second["updated"] is True
-        assert second["previous_target_score"] == 750
-        assert second["target_score"] == 850
+        assert second["previous_target_score"] == 350
+        assert second["target_score"] == 420
 
         profile = db.get(StudentProfile, user.id)
         assert profile is not None
-        assert profile.target_score == 850
+        assert profile.target_score == 420
 
         # Rejects out-of-range score and unexpected student_id
         with pytest.raises(ToolInputError):
             TUTOR_TOOL_REGISTRY.execute(
                 name="update_target_score",
-                arguments={"target_score": 1000},
+                arguments={"target_score": 496},
                 db=db,
                 student_id=user.id,
             )
@@ -155,7 +155,7 @@ def test_update_target_score_tool_creates_updates_and_validates() -> None:
         with pytest.raises(ToolInputError):
             TUTOR_TOOL_REGISTRY.execute(
                 name="update_target_score",
-                arguments={"target_score": 800, "student_id": 999},
+                arguments={"target_score": 400, "student_id": 999},
                 db=db,
                 student_id=user.id,
             )
@@ -243,7 +243,7 @@ def test_adapt_active_study_plan_tool_prioritizes_weak_skills_and_handles_missin
         plan = StudyPlan(
             user_id=user.id,
             title="TOEIC 800 Sprint",
-            target_score=800,
+            target_score=400,
             start_date=today,
             end_date=today + timedelta(days=14),
             daily_minutes=60,

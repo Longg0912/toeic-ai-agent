@@ -134,7 +134,7 @@ def valid_plan_payload() -> dict:
 
     return {
         "title": "TOEIC 700 Preparation",
-        "target_score": 700,
+        "target_score": 350,
         "start_date": "2026-11-15",
         "end_date": "2026-11-21",
         "daily_minutes": 60,
@@ -163,7 +163,7 @@ def test_create_study_plan_success(
     data = response.json()
 
     assert data["title"] == "TOEIC 700 Preparation"
-    assert data["target_score"] == 700
+    assert data["target_score"] == 350
     assert data["start_date"] == "2026-11-15"
     assert data["end_date"] == "2026-11-21"
     assert data["daily_minutes"] == 60
@@ -269,7 +269,7 @@ def test_duplicate_active_study_plan_returns_conflict(
         {"title": ""},
         {"title": "x" * 201},
         {"target_score": -1},
-        {"target_score": 991},
+        {"target_score": 496},
         {"daily_minutes": 0},
         {"daily_minutes": -10},
         {
@@ -475,7 +475,7 @@ def test_get_study_plan_detail_returns_plan_and_tasks(
 
     assert data["id"] == plan_id
     assert data["title"] == "TOEIC 700 Preparation"
-    assert data["target_score"] == 700
+    assert data["target_score"] == 350
     assert data["status"] == "active"
 
     # Seven days: 2 tasks on normal days and 3 on quiz day.

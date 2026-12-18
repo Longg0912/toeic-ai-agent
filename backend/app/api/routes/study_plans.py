@@ -1,9 +1,12 @@
-"""Study plan API endpoints.
+"""Study plan & placement assessment API endpoints.
 
 Routes:
+- GET  /study-plans/placement-summary
+- POST /study-plans/placement-test/start
+- POST /study-plans/recommend
 - POST /study-plans
-- GET /study-plans
-- GET /study-plans/{plan_id}
+- GET  /study-plans
+- GET  /study-plans/{plan_id}
 - POST /study-plans/{plan_id}/pause
 - POST /study-plans/{plan_id}/resume
 - POST /study-plans/{plan_id}/complete
@@ -26,17 +29,29 @@ from sqlalchemy.orm import Session, selectinload
 from backend.app.api.authorization import require_role
 from backend.app.api.deps import get_db
 from backend.app.db.models import StudyPlan, StudyPlanTask, User
+from backend.app.schemas.quiz_sessions import QuizSessionCreateResponse
 from backend.app.schemas.study_plans import (
+    PlacementSummaryResponse,
     StudyPlanCreateRequest,
     StudyPlanDetailResponse,
     StudyPlanListResponse,
     StudyPlanPublic,
+    StudyPlanRecommendRequest,
+    StudyPlanRecommendResponse,
     StudyPlanTaskPublic,
 )
 from backend.app.services.adaptive_planner_service import (
     AdaptivePlanNotActiveError,
     AdaptivePlanNotFoundError,
     adapt_study_plan,
+)
+from backend.app.services.placement_service import (
+    get_placement_summary,
+    get_student_baseline_score,
+)
+from backend.app.services.quiz_session_service import (
+    InsufficientQuizQuestionsError,
+    create_full_reading_test_for_user,
 )
 from backend.app.services.study_plan_service import (
     ActiveStudyPlanExistsError,
@@ -49,6 +64,7 @@ from backend.app.services.study_plan_service import (
     complete_study_plan,
     create_study_plan,
     pause_study_plan,
+    recommend_study_plan_parameters,
     resume_study_plan,
 )
 
@@ -67,11 +83,86 @@ class StudyPlanAdaptResponse(BaseModel):
     prioritized_skill_ids: list[int]
 
 
+@router.get(
+    "/placement-summary",
+    response_model=PlacementSummaryResponse,
+    summary="Get the student's latest 100-question Reading placement assessment",
+)
+def read_placement_summary(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(require_role("student"))],
+) -> PlacementSummaryResponse:
+    summary = get_placement_summary(db, user_id=current_user.id)
+    return PlacementSummaryResponse(**summary)
+
+
+@router.post(
+    "/placement-test/start",
+    response_model=QuizSessionCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Start a Full 100-question TOEIC Reading placement test (75 minutes)",
+)
+def start_placement_test(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(require_role("student"))],
+) -> QuizSessionCreateResponse:
+    """Create a 100-question Full Reading Test used to measure entry Reading band (5-495)."""
+    try:
+        return create_full_reading_test_for_user(
+            db,
+            user_id=current_user.id,
+        )
+    except InsufficientQuizQuestionsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": str(exc),
+                "requested": exc.requested,
+                "available": exc.available,
+            },
+        ) from exc
+
+
+@router.post(
+    "/recommend",
+    response_model=StudyPlanRecommendResponse,
+    summary="Recommend daily study minutes and roadmap focus from current & target Reading score",
+)
+def recommend_study_plan_endpoint(
+    payload: StudyPlanRecommendRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(require_role("student"))],
+) -> StudyPlanRecommendResponse:
+    """Compute recommended daily minutes and 3-phase focus tailored to band gap & duration."""
+    resolved_current = payload.current_score
+    if resolved_current is None:
+        resolved_current, _ = get_student_baseline_score(
+            db,
+            user_id=current_user.id,
+        )
+
+    try:
+        rec = recommend_study_plan_parameters(
+            current_score=resolved_current,
+            target_score=payload.target_score,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+            user_daily_minutes=payload.daily_minutes,
+        )
+    except StudyPlanValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
+
+    return StudyPlanRecommendResponse(**rec)
+
+
 @router.post(
     "",
     response_model=StudyPlanPublic,
     status_code=status.HTTP_201_CREATED,
-    summary="Create a personalized study plan",
+    summary="Create a personalized TOEIC Reading study plan",
 )
 def create_study_plan_endpoint(
     payload: StudyPlanCreateRequest,
@@ -92,6 +183,7 @@ def create_study_plan_endpoint(
             start_date=payload.start_date,
             end_date=payload.end_date,
             daily_minutes=payload.daily_minutes,
+            current_score=payload.current_score,
         )
 
         return StudyPlanPublic.model_validate(plan)
@@ -199,7 +291,6 @@ def get_study_plan_detail(
             detail="Study plan not found.",
         )
 
-    # Sort tasks deterministically for the API response.
     ordered_tasks = sorted(
         plan.tasks,
         key=lambda task: (
@@ -240,15 +331,12 @@ def pause_study_plan_endpoint(
             student_id=current_user.id,
             plan_id=plan_id,
         )
-
         return StudyPlanPublic.model_validate(plan)
-
     except StudyPlanNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Study plan not found.",
         ) from None
-
     except StudyPlanNotActiveError:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -277,21 +365,17 @@ def resume_study_plan_endpoint(
             student_id=current_user.id,
             plan_id=plan_id,
         )
-
         return StudyPlanPublic.model_validate(plan)
-
     except StudyPlanNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Study plan not found.",
         ) from None
-
     except StudyPlanNotPausedError:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Only a paused study plan can be resumed.",
         ) from None
-
     except ActiveStudyPlanExistsError:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -320,15 +404,12 @@ def complete_study_plan_endpoint(
             student_id=current_user.id,
             plan_id=plan_id,
         )
-
         return StudyPlanPublic.model_validate(plan)
-
     except StudyPlanNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Study plan not found.",
         ) from None
-
     except StudyPlanNotActiveError:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -363,13 +444,11 @@ def adapt_study_plan_endpoint(
             updated_task_count=result.updated_task_count,
             prioritized_skill_ids=list(result.prioritized_skill_ids),
         )
-
     except AdaptivePlanNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Study plan not found.",
         ) from None
-
     except AdaptivePlanNotActiveError:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

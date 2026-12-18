@@ -210,10 +210,10 @@ def _update_target_score(
     if (
         not isinstance(target_score, int)
         or isinstance(target_score, bool)
-        or not 0 <= target_score <= 990
+        or not 0 <= target_score <= 495
     ):
         raise ToolInputError(
-            "target_score must be an integer between 0 and 990."
+            "target_score must be an integer between 0 and 495 (TOEIC Reading scale)."
         )
 
     profile = db.get(StudentProfile, student_id)
@@ -317,7 +317,7 @@ def register_student_tools(registry: ToolRegistry) -> None:
             name="update_target_score",
             description=(
                 "Create or update the authenticated student's TOEIC target score "
-                "(integer between 0 and 990) in their learning profile. "
+                "(integer between 0 and 495 on the TOEIC Reading scale) in their learning profile. "
                 "Call this only when the student explicitly asks to set or change "
                 "their TOEIC target score. This tool does not accept a student ID."
             ),
@@ -327,8 +327,8 @@ def register_student_tools(registry: ToolRegistry) -> None:
                     "target_score": {
                         "type": "integer",
                         "minimum": 0,
-                        "maximum": 990,
-                        "description": "Target TOEIC score (0 to 990).",
+                        "maximum": 495,
+                        "description": "Target TOEIC Reading score (0 to 495).",
                     },
                 },
                 "required": ["target_score"],

@@ -154,7 +154,7 @@ def test_streaming_sse_tool_trace_and_hitl_confirmation_flow(monkeypatch) -> Non
                 if call_counter["n"] == 1:
                     fn_call = SimpleNamespace(
                         name="update_target_score",
-                        args={"target_score": 850},
+                        args={"target_score": 420},
                     )
                     part = SimpleNamespace(function_call=fn_call, text=None)
                     content = SimpleNamespace(role="model", parts=[part])
@@ -217,13 +217,13 @@ def test_streaming_sse_tool_trace_and_hitl_confirmation_flow(monkeypatch) -> Non
         confirm = client.post(f"/tutor/actions/{action_id}/confirm", headers=headers_a)
         assert confirm.status_code == 200
         assert confirm.json()["status"] == "executed"
-        assert confirm.json()["result"]["target_score"] == 850
+        assert confirm.json()["result"]["target_score"] == 420
 
         with SessionLocal() as db:
             user_a = db.query(User).filter(User.email == "hitl_a@example.com").one()
             profile = db.get(StudentProfile, user_a.id)
             assert profile is not None
-            assert profile.target_score == 850
+            assert profile.target_score == 420
 
         # Confirming again returns 409 Conflict
         assert client.post(f"/tutor/actions/{action_id}/confirm", headers=headers_a).status_code == 409
@@ -261,7 +261,7 @@ def test_proactive_checkin_detects_inactivity_vocab_and_overdue_tasks() -> None:
             plan = StudyPlan(
                 user_id=user.id,
                 title="TOEIC 750 Plan",
-                target_score=750,
+                target_score=350,
                 start_date=today - timedelta(days=7),
                 end_date=today + timedelta(days=20),
                 daily_minutes=45,

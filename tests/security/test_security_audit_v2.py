@@ -91,7 +91,7 @@ def _register_and_login(
     return login.json()["access_token"]
 
 
-def _make_fake_action_gemini_client(target_score: int = 880):
+def _make_fake_action_gemini_client(target_score: int = 440):
     state = {"calls": 0}
 
     class FakeModels:
@@ -135,7 +135,7 @@ def test_hitl_cannot_be_bypassed_via_stream_flag_or_legacy_chat_endpoint(
         monkeypatch.setattr(
             gemini_tutor_mod.genai,
             "Client",
-            _make_fake_action_gemini_client(target_score=870),
+            _make_fake_action_gemini_client(target_score=435),
         )
         stream_resp = client.post(
             "/tutor/chat/stream",
@@ -164,7 +164,7 @@ def test_hitl_cannot_be_bypassed_via_stream_flag_or_legacy_chat_endpoint(
         monkeypatch.setattr(
             gemini_tutor_mod.genai,
             "Client",
-            _make_fake_action_gemini_client(target_score=910),
+            _make_fake_action_gemini_client(target_score=460),
         )
         legacy_resp = client.post(
             "/tutor/chat",
@@ -200,7 +200,7 @@ def test_concurrent_confirm_runs_once_ttl_expires_and_tool_error_marks_failed(
                 db,
                 user_id=user.id,
                 tool_name="update_target_score",
-                arguments={"target_score": 820},
+                arguments={"target_score": 410},
             )
             action_id = action["id"]
             user_id = user.id
@@ -251,7 +251,7 @@ def test_concurrent_confirm_runs_once_ttl_expires_and_tool_error_marks_failed(
                 db,
                 user_id=user_id,
                 tool_name="update_target_score",
-                arguments={"target_score": 700},
+                arguments={"target_score": 350},
                 ttl_seconds=1,
                 now=time.time() - 60,
             )
@@ -266,7 +266,7 @@ def test_concurrent_confirm_runs_once_ttl_expires_and_tool_error_marks_failed(
                 db,
                 user_id=user_id,
                 tool_name="update_target_score",
-                arguments={"target_score": 760},
+                arguments={"target_score": 380},
             )
             fail_id = failing_action["id"]
 

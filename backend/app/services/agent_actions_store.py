@@ -148,7 +148,7 @@ def format_action_summary(tool_name: str, arguments: dict[str, Any]) -> str:
 
     if tool_name == "update_target_score":
         score = arguments.get("target_score")
-        return f"Cập nhật điểm TOEIC mục tiêu trong hồ sơ học tập thành {score}."
+        return f"Cập nhật điểm TOEIC Reading mục tiêu trong hồ sơ học tập thành {score}/495."
 
     if tool_name == "adapt_active_study_plan":
         return (

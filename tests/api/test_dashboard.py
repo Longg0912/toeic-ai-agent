@@ -270,7 +270,7 @@ def test_dashboard_study_plan_returns_current_students_plan(
         "/study-plans",
         json={
             "title": "Dashboard integration plan",
-            "target_score": 800,
+            "target_score": 400,
             "start_date": start_date.isoformat(),
             "end_date": end_date.isoformat(),
             "daily_minutes": 60,
@@ -323,7 +323,7 @@ def test_dashboard_does_not_expose_another_students_plan(
         "/study-plans",
         json={
             "title": "Private student plan",
-            "target_score": 750,
+            "target_score": 350,
             "start_date": start_date.isoformat(),
             "end_date": end_date.isoformat(),
             "daily_minutes": 45,
