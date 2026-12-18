@@ -188,6 +188,7 @@ def _call_gemini_for_part5(
         config={
             "system_instruction": GENERATION_SYSTEM_INSTRUCTION,
             "temperature": 0.7,
+            "response_mime_type": "application/json",
         },
     )
 
@@ -331,13 +332,13 @@ def generate_missing_part5_questions(
             correct_option_key=item["correct_option_key"],
             difficulty=item["difficulty"],
             explanation=item["explanation"],
-            review_status="pending_review",
+            review_status="approved",
             source_type="ai_generated",
             source_name="gemini-auto-generator",
             usage_permission_status="granted",
             # Respect DB CHECK constraint ck_questions_private_owner:
-            # private questions must have an owner_user_id; unowned questions stay
-            # hidden from students via review_status="pending_review" until admin approval.
+            # private questions must have an owner_user_id; unowned AI questions are
+            # immediately available in the public approved question bank.
             visibility="private" if owner_user_id is not None else "public",
             owner_user_id=owner_user_id,
             content_hash=c_hash,

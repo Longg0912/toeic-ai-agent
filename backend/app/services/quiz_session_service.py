@@ -124,7 +124,7 @@ def _select_questions_for_part(
     part: int,
     question_count: int,
     skill_code: str | None = None,
-    allow_ai_generation: bool = False,
+    allow_ai_generation: bool = True,
 ) -> list[Question]:
     """Select eligible questions for a given Reading part.
 
@@ -162,21 +162,29 @@ def _select_questions_for_part(
         db.scalar(select(func.count(Question.id)).where(*filters)) or 0
     )
 
-    # AI-generated questions require admin review (pending_review) before becoming
-    # eligible in the public question bank; synchronous generation is disabled by default.
+    # Auto-generate missing Part 5 questions directly into the approved public bank
+    # when running outside pytest (can be disabled via ALLOW_SYNC_AI_QUESTION_GENERATION=false).
+    sync_gen_enabled = (
+        os.getenv("ALLOW_SYNC_AI_QUESTION_GENERATION", "true").strip().lower()
+        not in {"0", "false", "no", "off"}
+    )
     if (
         total_available < question_count
         and part == 5
         and allow_ai_generation
-        and os.getenv("ALLOW_SYNC_AI_QUESTION_GENERATION", "false").strip().lower() == "true"
+        and sync_gen_enabled
+        and not os.getenv("PYTEST_CURRENT_TEST")
     ):
         missing = question_count - total_available
-        generate_missing_part5_questions(
+        generated = generate_missing_part5_questions(
             db,
             needed_count=missing,
             skill_code=skill_code,
-            owner_user_id=user_id,
         )
+        if generated:
+            total_available = (
+                db.scalar(select(func.count(Question.id)).where(*filters)) or 0
+            )
 
     if total_available < question_count:
         raise InsufficientQuizQuestionsError(

@@ -27,6 +27,7 @@ def _admin_request(
     *,
     params: dict[str, Any] | None = None,
     json_body: dict[str, Any] | None = None,
+    timeout: float = 20.0,
 ) -> tuple[dict[str, Any] | None, str | None]:
     headers = _auth_headers()
     if headers is None:
@@ -35,7 +36,7 @@ def _admin_request(
     try:
         with httpx.Client(
             base_url=api_base_url.rstrip("/"),
-            timeout=20.0,
+            timeout=timeout,
             trust_env=False,
         ) as client:
             response = client.request(
@@ -377,11 +378,11 @@ def _render_question_list_section(api_base_url: str) -> None:
 
 
 def _render_ai_generate_questions_section(api_base_url: str) -> None:
-    """Allow Admins to generate a batch of Part 5 questions into pending_review for approval."""
-    st.markdown("#### Sinh lô câu hỏi Part 5 bằng Gemini (Lưu ở trạng thái Chờ duyệt)")
+    """Allow Admins to generate a batch of Part 5 questions directly into the approved bank."""
+    st.markdown("#### Sinh lô câu hỏi Part 5 bằng Gemini (Dùng ngay, không cần duyệt)")
     st.caption(
-        "Mọi câu hỏi do AI sinh đều tự động lưu ở trạng thái pending_review và ẩn khỏi học viên "
-        "cho đến khi Quản trị viên kiểm tra và bấm Duyệt ở tab 'Danh sách & Kiểm duyệt'."
+        "Các câu hỏi do AI sinh sẽ được lưu trực tiếp ở trạng thái approved (công khai) "
+        "để học viên có thể luyện tập ngay lập tức."
     )
 
     skills_data, skills_err = _admin_request("GET", api_base_url, "/admin/skills")
@@ -402,11 +403,11 @@ def _render_ai_generate_questions_section(api_base_url: str) -> None:
             count = st.slider("Số lượng câu cần sinh", min_value=1, max_value=10, value=3)
 
         verify_with_ai = st.checkbox(
-            "Bật kiểm chứng đáp án độc lập bằng AI (chỉ giữ lại câu có duy nhất 1 đáp án đúng)",
-            value=True,
+            "Bật kiểm chứng đáp án độc lập bằng AI (chậm hơn do gọi thêm lượt kiểm tra)",
+            value=False,
         )
         submitted = st.form_submit_button(
-            "Sinh lô câu hỏi chờ duyệt",
+            "Sinh lô câu hỏi ngay",
             type="primary",
             use_container_width=True,
         )
@@ -424,6 +425,7 @@ def _render_ai_generate_questions_section(api_base_url: str) -> None:
                 "count": int(count),
                 "verify_with_ai": bool(verify_with_ai),
             },
+            timeout=90.0,
         )
 
     if err:
@@ -439,8 +441,8 @@ def _render_ai_generate_questions_section(api_base_url: str) -> None:
         return
 
     st.success(
-        f"Đã sinh {created_count}/{result.get('requested_count', count)} câu hỏi ở trạng thái "
-        "pending_review. Chuyển sang tab 'Danh sách & Kiểm duyệt' (lọc pending_review) để duyệt."
+        f"Đã sinh và đưa ngay {created_count}/{result.get('requested_count', count)} câu hỏi "
+        "vào ngân hàng đề (trạng thái approved)."
     )
     for q in result.get("items", []):
         with st.container(border=True):
@@ -458,7 +460,7 @@ def render_admin_questions_page(api_base_url: str) -> None:
     st.caption("Tìm kiếm, chỉnh sửa, kiểm duyệt câu hỏi AI sinh và bổ sung câu hỏi mới.")
 
     tab_list, tab_create, tab_ai = st.tabs(
-        ["Danh sách & Kiểm duyệt", "Thêm câu hỏi mới", "Sinh câu hỏi AI (Chờ duyệt)"]
+        ["Danh sách & Kiểm duyệt", "Thêm câu hỏi mới", "Sinh câu hỏi AI"]
     )
     with tab_list:
         _render_question_list_section(api_base_url)

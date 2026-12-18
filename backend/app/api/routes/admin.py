@@ -641,15 +641,15 @@ class AdminGenerateQuestionsRequest(BaseModel):
     skill_code: str | None = Field(default=None, max_length=64)
     count: int = Field(default=5, ge=1, le=10)
     verify_with_ai: bool = Field(
-        default=True,
-        description="Run independent Gemini verification to keep only single-answer unambiguous items.",
+        default=False,
+        description="Optional extra Gemini verification pass (slower; disabled by default).",
     )
 
 
 class AdminGenerateQuestionsResponse(BaseModel):
     requested_count: int
     created_count: int
-    review_status: Literal["pending_review"] = "pending_review"
+    review_status: Literal["approved"] = "approved"
     items: list[AdminQuestionPublic]
 
 
@@ -720,6 +720,6 @@ def generate_admin_questions(
     return AdminGenerateQuestionsResponse(
         requested_count=payload.count,
         created_count=len(loaded),
-        review_status="pending_review",
+        review_status="approved",
         items=[_serialize_question(q) for q in loaded],
     )

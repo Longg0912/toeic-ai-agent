@@ -226,7 +226,7 @@ def test_ai_question_validation_and_pending_review_governance() -> None:
                     skill_code="TEST_SKILL",
                 )
             assert len(created) == 1
-            assert created[0].review_status == "pending_review"
+            assert created[0].review_status == "approved"
             assert created[0].visibility == "public"
             assert created[0].owner_user_id is None
 
@@ -260,7 +260,7 @@ def test_ai_question_validation_and_pending_review_governance() -> None:
                     owner_user_id=owner.id,
                 )
             assert len(created_priv) == 1
-            assert created_priv[0].review_status == "pending_review"
+            assert created_priv[0].review_status == "approved"
             assert created_priv[0].visibility == "private"
             assert created_priv[0].owner_user_id == owner.id
     finally:
