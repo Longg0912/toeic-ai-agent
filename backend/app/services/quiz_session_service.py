@@ -162,17 +162,12 @@ def _select_questions_for_part(
         db.scalar(select(func.count(Question.id)).where(*filters)) or 0
     )
 
-    # Auto-generate missing Part 5 questions directly into the approved public bank
-    # when running outside pytest (can be disabled via ALLOW_SYNC_AI_QUESTION_GENERATION=false).
-    sync_gen_enabled = (
-        os.getenv("ALLOW_SYNC_AI_QUESTION_GENERATION", "true").strip().lower()
-        not in {"0", "false", "no", "off"}
-    )
+    # Always auto-generate missing Part 5 questions directly into the approved public bank
+    # when running outside pytest so students never hit "insufficient questions".
     if (
         total_available < question_count
         and part == 5
         and allow_ai_generation
-        and sync_gen_enabled
         and not os.getenv("PYTEST_CURRENT_TEST")
     ):
         missing = question_count - total_available

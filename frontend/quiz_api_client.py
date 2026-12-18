@@ -28,7 +28,7 @@ class QuizAPIClient:
         self,
         base_url: str | None = None,
         access_token: str = "",
-        timeout: float = 10.0,
+        timeout: float = 60.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         resolved_base_url = (

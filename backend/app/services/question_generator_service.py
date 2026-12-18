@@ -278,7 +278,7 @@ def generate_missing_part5_questions(
     if needed_count <= 0:
         return []
 
-    batch_count = min(needed_count, MAX_AI_BATCH_SIZE)
+    batch_count = min(needed_count + 2, MAX_AI_BATCH_SIZE)
 
     skill: Skill | None = None
     if skill_code is not None:
