@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -51,17 +52,26 @@ from backend.app.services.password_reset import (
 from backend.app.services.tutor_tools import ToolExecutionError
 
 
-def _setup_test_env():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
+def _setup_test_env(db_path: Path | None = None):
+    if db_path is not None:
+        engine = create_engine(
+            f"sqlite:///{db_path.as_posix()}",
+            connect_args={"check_same_thread": False, "timeout": 15.0},
+        )
+    else:
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
 
     @event.listens_for(engine, "connect")
     def _set_sqlite_pragma(dbapi_connection, _connection_record):
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
+        if db_path is not None:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=15000")
         cursor.close()
 
     Base.metadata.create_all(engine)
@@ -188,8 +198,11 @@ def test_hitl_cannot_be_bypassed_via_stream_flag_or_legacy_chat_endpoint(
 
 def test_concurrent_confirm_runs_once_ttl_expires_and_tool_error_marks_failed(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    client, SessionLocal = _setup_test_env()
+    # File-backed SQLite gives each worker thread an independent sqlite3.Connection
+    # (StaticPool shares a single connection across threads and raises InterfaceError on Python 3.12).
+    client, SessionLocal = _setup_test_env(db_path=tmp_path / "race_confirm.sqlite3")
     try:
         token = _register_and_login(client, "race_action@example.com")
         headers = {"Authorization": f"Bearer {token}"}
@@ -282,6 +295,7 @@ def test_concurrent_confirm_runs_once_ttl_expires_and_tool_error_marks_failed(
         # Retrying failed action gives 409
         assert client.post(f"/tutor/actions/{fail_id}/confirm", headers=headers).status_code == 409
     finally:
+        SessionLocal.kw["bind"].dispose()
         app.dependency_overrides.clear()
         reset_rate_limiters()
 

@@ -541,7 +541,7 @@ def main() -> None:
         print(
             "[EXPORT] Đã xuất lại scripts/seed_data/toeic_question_bank.json: "
             f"{out.get('questions', 0)} câu hỏi, "
-            f"{out.get('passages', 0)} bài đọc."
+            f"{out.get('reading_passages', 0)} bài đọc."
         )
 
 
