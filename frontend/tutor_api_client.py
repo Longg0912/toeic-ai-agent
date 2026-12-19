@@ -501,8 +501,9 @@ class TutorAPIClient:
         *,
         limit: int = 20,
         offset: int = 0,
+        search: str | None = None,
     ) -> dict[str, Any]:
-        """List the current user's Tutor chat sessions."""
+        """List the current user's Tutor chat sessions (with optional title search)."""
 
         if (
             isinstance(limit, bool)
@@ -518,10 +519,14 @@ class TutorAPIClient:
         ):
             raise ValueError("offset phải là số nguyên không âm.")
 
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if isinstance(search, str) and search.strip():
+            params["search"] = search.strip()[:120]
+
         data = self._request_json(
             "GET",
             "/tutor/sessions",
-            params={"limit": limit, "offset": offset},
+            params=params,
         )
 
         items = data.get("items")
@@ -745,3 +750,37 @@ class TutorAPIClient:
             "GET",
             "/tutor/proactive-checkin",
         )
+
+
+    def rename_session(
+        self,
+        session_id: int,
+        title: str,
+    ) -> dict[str, Any]:
+        """Rename an owned Tutor chat session."""
+        self._validate_positive_id(session_id, "session_id")
+        clean_title = title.strip() if isinstance(title, str) else ""
+        if not clean_title:
+            raise ValueError("Tiêu đề hội thoại không được để trống.")
+        return self._request_json(
+            "PATCH",
+            f"/tutor/sessions/{session_id}",
+            payload={"title": clean_title[:150]},
+        )
+
+    def delete_session(self, session_id: int) -> None:
+        """Permanently delete an owned Tutor chat session."""
+        self._validate_positive_id(session_id, "session_id")
+        try:
+            response = self._client.delete(f"/tutor/sessions/{session_id}")
+        except httpx.TimeoutException as exc:
+            raise TutorAPIError(
+                "Gia sư AI phản hồi quá chậm. Vui lòng thử lại."
+            ) from exc
+        except httpx.RequestError as exc:
+            raise TutorAPIError(
+                "Không thể kết nối tới backend."
+            ) from exc
+
+        if response.status_code not in (200, 204):
+            raise self._build_error(response)

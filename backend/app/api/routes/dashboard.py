@@ -22,6 +22,7 @@ from backend.app.services.dashboard_service import (
     get_dashboard_overview,
     get_dashboard_performance,
     get_dashboard_skills,
+    get_dashboard_pacing,
     get_dashboard_study_plan,
     get_dashboard_today_focus,
 )
@@ -192,6 +193,27 @@ def get_dashboard_today_focus_endpoint(
     """Return actionable daily checklist for the authenticated student."""
     try:
         return get_dashboard_today_focus(
+            db,
+            student_id=current_user.id,
+        )
+    except (DashboardStudentNotFoundError, ValueError) as exc:
+        _handle_dashboard_service_error(exc)
+
+
+@router.get(
+    "/pacing",
+    summary="Get time-per-question pacing analytics across TOEIC Reading Parts 5, 6, and 7",
+)
+def get_dashboard_pacing_endpoint(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        User,
+        Depends(require_role("student")),
+    ],
+) -> dict[str, Any]:
+    """Compare the student's actual average seconds per question against ETS Reading targets."""
+    try:
+        return get_dashboard_pacing(
             db,
             student_id=current_user.id,
         )

@@ -5,6 +5,9 @@ Routes:
 - POST /auth/login
 - GET  /auth/me
 - POST /auth/refresh
+- GET  /auth/account-settings
+- PATCH /auth/account-settings
+- POST /auth/change-password
 - POST /auth/forgot-password
 - POST /auth/reset-password
 """
@@ -40,6 +43,13 @@ from backend.app.security.jwt_tokens import (
 from backend.app.security.rate_limit import (
     enforce_login_rate_limit,
     enforce_reset_rate_limit,
+)
+from backend.app.services.account_service import (
+    AccountValidationError,
+    InvalidCurrentPasswordError,
+    change_user_password,
+    get_account_settings,
+    update_account_settings,
 )
 from backend.app.services.authentication import (
     InvalidCredentialsError,
@@ -284,4 +294,109 @@ def reset_password_endpoint(
 
     return ResetPasswordResponse(
         message="Đặt lại mật khẩu thành công. Bạn có thể đăng nhập bằng mật khẩu mới."
+    )
+
+
+class AccountSettingsPublic(BaseModel):
+    user_id: int
+    email: str
+    role: str
+    target_score: int | None = None
+    timezone: str
+    ai_quota_used_today: int
+    ai_quota_daily_limit: int
+    personal_docs_count: int
+    personal_docs_max: int
+    personal_storage_used_bytes: int
+    personal_storage_max_bytes: int
+
+
+class AccountSettingsUpdateRequest(BaseModel):
+    target_score: int | None = Field(default=None, ge=0, le=495)
+    timezone: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: SecretStr = Field(..., min_length=1, max_length=128)
+    new_password: SecretStr = Field(..., min_length=12, max_length=128)
+
+
+class ChangePasswordResponse(BaseModel):
+    message: str
+
+
+@router.get(
+    "/account-settings",
+    response_model=AccountSettingsPublic,
+    status_code=status.HTTP_200_OK,
+    summary="Get authenticated user's profile settings and quota telemetry",
+)
+def read_account_settings_endpoint(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> AccountSettingsPublic:
+    return AccountSettingsPublic(
+        **get_account_settings(db, user=current_user)
+    )
+
+
+@router.patch(
+    "/account-settings",
+    response_model=AccountSettingsPublic,
+    status_code=status.HTTP_200_OK,
+    summary="Update authenticated user's Reading target score (0-495) and timezone",
+)
+def update_account_settings_endpoint(
+    payload: AccountSettingsUpdateRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> AccountSettingsPublic:
+    update_ts = "target_score" in payload.model_fields_set
+    try:
+        updated = update_account_settings(
+            db,
+            user=current_user,
+            target_score=payload.target_score,
+            update_target_score=update_ts,
+            tz_name=payload.timezone,
+        )
+    except AccountValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
+    return AccountSettingsPublic(**updated)
+
+
+@router.post(
+    "/change-password",
+    response_model=ChangePasswordResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Change password for the currently authenticated user",
+)
+def change_password_endpoint(
+    payload: ChangePasswordRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> ChangePasswordResponse:
+    try:
+        change_user_password(
+            db,
+            user=current_user,
+            current_password=payload.current_password.get_secret_value(),
+            new_password=payload.new_password.get_secret_value(),
+        )
+    except InvalidCurrentPasswordError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from None
+    except AccountValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
+
+    return ChangePasswordResponse(
+        message="Đổi mật khẩu thành công."
     )

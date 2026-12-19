@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import html as _html
+import time
 import httpx
 import streamlit as st
 import streamlit.components.v1 as components
@@ -933,6 +934,75 @@ def _render_exam_navigator(
     return filtered
 
 
+def _render_mobile_scrollable_passage(passage: dict[str, Any]) -> None:
+    """Render a compact scrollable Part 6/7 passage card optimized for small/mobile screens."""
+    title = _html.escape(str(passage.get("title") or f"Đoạn văn Part {passage.get('part', 7)}"))
+    docs = passage.get("documents_json")
+    body_blocks: list[str] = []
+    if isinstance(docs, list) and docs:
+        for idx, doc in enumerate(docs, start=1):
+            if not isinstance(doc, dict):
+                continue
+            d_title = _html.escape(str(doc.get("title") or f"Document {idx}"))
+            d_content = _html.escape(str(doc.get("content") or "")).replace("\n", "<br>")
+            body_blocks.append(
+                f"<div style='margin-bottom:10px;'>"
+                f"<div style='font-weight:700;margin-bottom:4px;color:#60a5fa;'>{d_title}</div>"
+                f"<div style='line-height:1.6;'>{d_content}</div>"
+                f"</div>"
+            )
+    else:
+        raw_content = _html.escape(str(passage.get("content") or "")).replace("\n", "<br>")
+        body_blocks.append(f"<div style='line-height:1.65;'>{raw_content}</div>")
+
+    box_html = (
+        "<div style='border:1px solid rgba(148,163,184,0.35);border-radius:10px;"
+        "padding:12px 14px;background:rgba(148,163,184,0.06);margin-bottom:10px;'>"
+        f"<div style='font-weight:700;font-size:14px;margin-bottom:8px;'>{title} "
+        "<span style='font-weight:400;font-size:12px;opacity:0.75;'>(Cuộn độc lập trên di động)</span></div>"
+        "<div style='max-height:260px;overflow-y:auto;padding-right:6px;font-size:14px;'>"
+        + "".join(body_blocks)
+        + "</div></div>"
+    )
+    st.markdown(box_html, unsafe_allow_html=True)
+
+
+def _compute_item_time_spent_map(
+    quiz: dict[str, Any],
+    items: list[dict[str, Any]],
+) -> dict[int, int]:
+    """Estimate realistic per-question seconds from session elapsed time weighted by Part 5/6/7."""
+    if not items:
+        return {}
+
+    session_id = quiz["id"]
+    now_ts = time.time()
+    started_ts = st.session_state.get(f"toeic_quiz_started_ts_{session_id}")
+    if not isinstance(started_ts, (int, float)):
+        started_raw = quiz.get("started_at")
+        if isinstance(started_raw, str):
+            try:
+                dt = datetime.fromisoformat(started_raw.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                started_ts = dt.timestamp()
+            except ValueError:
+                started_ts = now_ts
+        else:
+            started_ts = now_ts
+
+    total_elapsed = max(len(items), min(7200, int(round(now_ts - started_ts))))
+    part_weight = {5: 1.0, 6: 1.6, 7: 2.6}
+    weights = [part_weight.get(int(item.get("part", 5)), 1.0) for item in items]
+    weight_sum = sum(weights) or 1.0
+
+    result: dict[int, int] = {}
+    for item, w in zip(items, weights):
+        secs = max(1, int(round(total_elapsed * (w / weight_sum))))
+        result[int(item["id"])] = secs
+    return result
+
+
 def _render_active_quiz(
     api_base_url: str,
     token: str,
@@ -967,7 +1037,19 @@ def _render_active_quiz(
     _render_timer_banner(quiz, len(items))
     visible_items = _render_exam_navigator(session_id, items)
 
+    if f"toeic_quiz_started_ts_{session_id}" not in st.session_state:
+        st.session_state[f"toeic_quiz_started_ts_{session_id}"] = time.time()
+
     grouped_blocks = _group_quiz_items(visible_items)
+    has_passages = any(p is not None for p, _ in grouped_blocks)
+    reading_layout = "Chia 2 cột (Máy tính)"
+    if has_passages:
+        reading_layout = st.radio(
+            "Chế độ hiển thị đoạn văn Part 6–7",
+            options=["Chia 2 cột (Máy tính)", "Đoạn văn thu gọn (Di động)"],
+            horizontal=True,
+            key=f"toeic_reading_layout_{session_id}",
+        )
 
     for passage, group_items in grouped_blocks:
         if passage is None:
@@ -983,15 +1065,20 @@ def _render_active_quiz(
             )
             with st.container(border=True):
                 st.markdown(f"#### {range_label}")
-                col_passage, col_questions = st.columns([1.15, 1])
-
-                with col_passage:
-                    with st.container(border=True):
-                        _render_passage_box(passage)
-
-                with col_questions:
+                if reading_layout == "Đoạn văn thu gọn (Di động)":
+                    _render_mobile_scrollable_passage(passage)
                     for item in group_items:
                         _render_question_card(session_id, item)
+                else:
+                    col_passage, col_questions = st.columns([1.15, 1])
+
+                    with col_passage:
+                        with st.container(border=True):
+                            _render_passage_box(passage)
+
+                    with col_questions:
+                        for item in group_items:
+                            _render_question_card(session_id, item)
 
     col_submit, col_leave = st.columns([3, 1])
     with col_submit:
@@ -1032,6 +1119,7 @@ def _render_active_quiz(
     if not submit_clicked:
         return
 
+    item_time_map = _compute_item_time_spent_map(quiz, items)
     answers: list[dict[str, Any]] = []
     unanswered_positions: list[int] = []
 
@@ -1047,6 +1135,7 @@ def _render_active_quiz(
             {
                 "quiz_item_id": item["id"],
                 "selected_option_key": selected_key,
+                "time_spent_seconds": item_time_map.get(int(item["id"])),
             }
         )
 
@@ -1070,8 +1159,21 @@ def _render_active_quiz(
         st.error(str(exc))
         return
 
+    pacing_by_part: dict[int, list[int]] = {}
+    for item in items:
+        p_num = int(item.get("part", 5))
+        secs = item_time_map.get(int(item["id"]))
+        if secs is not None:
+            pacing_by_part.setdefault(p_num, []).append(secs)
+    result["_pacing_by_part"] = {
+        str(p): round(sum(vals) / len(vals), 1)
+        for p, vals in sorted(pacing_by_part.items())
+        if vals
+    }
+
     st.session_state[RESULT_KEY] = result
     st.session_state[ACTIVE_QUIZ_KEY] = None
+    st.session_state.pop(f"toeic_quiz_started_ts_{session_id}", None)
 
     for item in items:
         st.session_state.pop(f"toeic_answer_{session_id}_{item['id']}", None)
@@ -1177,6 +1279,18 @@ def _render_review_items(
                     selection_event = None
 
                 event_key = f"{view_context}:{session_id}:{quiz_item_id}"
+
+                if st.button(
+                    "Hỏi Gia sư AI về câu này (hỗ trợ di động)",
+                    key=f"toeic_mobile_ask_{view_context}_{session_id}_{quiz_item_id}",
+                    use_container_width=True,
+                ):
+                    selection_event = {
+                        "selected_text": item["content"][:300],
+                        "source_type": "quiz_question",
+                        "surrounding_text": item["content"][:1000],
+                        "event_id": f"mobile-ask-{quiz_item_id}-{int(time.time() * 1000)}",
+                    }
                 processed_events = st.session_state.get(
                     SELECTION_EVENTS_KEY,
                     {},
@@ -1421,6 +1535,22 @@ def _render_result(
                 st.session_state.pop("toeic_plan_rec_sig", None)
                 st.session_state["toeic_active_nav"] = "planner"
                 st.rerun()
+
+    pacing_map = result.get("_pacing_by_part")
+    if isinstance(pacing_map, dict) and pacing_map:
+        ets_targets = {"5": 25, "6": 40, "7": 65}
+        with st.container(border=True):
+            st.markdown("**Phân tích tốc độ làm bài theo Part (giây/câu)**")
+            p_cols = st.columns(len(pacing_map))
+            for col, (p_key, avg_s) in zip(p_cols, sorted(pacing_map.items())):
+                target_s = ets_targets.get(p_key, 30)
+                delta_s = round(float(avg_s) - target_s, 1)
+                col.metric(
+                    f"Part {p_key} (chuẩn ~{target_s}s)",
+                    f"{avg_s}s/câu",
+                    delta=f"{delta_s:+.1f}s",
+                    delta_color="inverse",
+                )
 
     _render_review_items(
         result.get("items", []),

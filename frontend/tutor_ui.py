@@ -241,7 +241,12 @@ def render_tutor_interface(
             _render_proactive_checkin(client)
 
             # 1. Load the current user's chat sessions
-            sessions_data = client.list_sessions(limit=50, offset=0)
+            search_query = st.session_state.get("toeic_tutor_session_search", "")
+            sessions_data = client.list_sessions(
+                limit=50,
+                offset=0,
+                search=search_query if isinstance(search_query, str) and search_query.strip() else None,
+            )
             sessions = sessions_data["items"]
             total_sessions = sessions_data["total"]
 
@@ -289,7 +294,71 @@ def render_tutor_interface(
                     disabled=not session_ids,
                 )
 
+                st.text_input(
+                    "Tìm kiếm hội thoại",
+                    placeholder="Nhập từ khóa tiêu đề...",
+                    key="toeic_tutor_session_search",
+                )
                 st.caption(f"Tổng số hội thoại: {total_sessions}")
+
+                if selected_session_id is not None:
+                    with st.expander("Quản lý hội thoại đang chọn", expanded=False):
+                        cur_raw_title = session_labels.get(selected_session_id, "").split(" · ")[0]
+                        new_title_val = st.text_input(
+                            "Đổi tiêu đề",
+                            value=cur_raw_title,
+                            max_chars=150,
+                            key=f"toeic_tutor_rename_input_{selected_session_id}",
+                        )
+                        if st.button(
+                            "Lưu tiêu đề",
+                            key=f"toeic_tutor_rename_btn_{selected_session_id}",
+                            use_container_width=True,
+                        ):
+                            try:
+                                client.rename_session(selected_session_id, new_title_val)
+                            except (TutorAPIError, ValueError) as exc:
+                                st.error(str(exc))
+                            else:
+                                st.session_state[SELECTOR_VERSION_KEY] = (
+                                    st.session_state.get(SELECTOR_VERSION_KEY, 0) + 1
+                                )
+                                st.rerun()
+
+                        del_confirm_key = f"toeic_tutor_del_confirm_{selected_session_id}"
+                        if not st.session_state.get(del_confirm_key):
+                            if st.button(
+                                "Xóa hội thoại này",
+                                key=f"toeic_tutor_del_btn_{selected_session_id}",
+                                use_container_width=True,
+                            ):
+                                st.session_state[del_confirm_key] = True
+                                st.rerun()
+                        else:
+                            st.warning("Xác nhận xóa vĩnh viễn hội thoại này?")
+                            dc1, dc2 = st.columns(2)
+                            if dc1.button(
+                                "Xác nhận xóa",
+                                key=f"toeic_tutor_del_yes_{selected_session_id}",
+                                type="primary",
+                                use_container_width=True,
+                            ):
+                                st.session_state.pop(del_confirm_key, None)
+                                try:
+                                    client.delete_session(selected_session_id)
+                                except (TutorAPIError, ValueError) as exc:
+                                    st.error(str(exc))
+                                else:
+                                    _reset_chat_state()
+                                    st.rerun()
+                            if dc2.button(
+                                "Hủy",
+                                key=f"toeic_tutor_del_no_{selected_session_id}",
+                                use_container_width=True,
+                            ):
+                                st.session_state.pop(del_confirm_key, None)
+                                st.rerun()
+
                 st.divider()
 
                 st.caption(

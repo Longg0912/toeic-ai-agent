@@ -878,3 +878,116 @@ def get_dashboard_today_focus(
         "total_vocab_count": int(vocab_summary.get("total_cards", 0)),
         "unresolved_mistakes_count": int(mistake_summary.get("unresolved_count", 0)),
     }
+
+
+_TARGET_SECONDS_PER_QUESTION_BY_PART: dict[int, int] = {
+    5: 25,
+    6: 40,
+    7: 65,
+}
+
+
+def get_dashboard_pacing(
+    db: Session,
+    *,
+    student_id: int,
+) -> dict[str, Any]:
+    """Analyze average time spent per question across TOEIC Reading Parts 5, 6, and 7."""
+    student = db.get(User, student_id)
+    if student is None or student.role != "student" or not student.is_active:
+        raise DashboardStudentNotFoundError("Student account not found.")
+
+    rows = db.execute(
+        select(
+            QuizItem.question_snapshot,
+            Attempt.time_spent_seconds,
+            Attempt.is_correct,
+        )
+        .select_from(Attempt)
+        .join(QuizItem, QuizItem.id == Attempt.quiz_item_id)
+        .join(QuizSession, QuizSession.id == QuizItem.quiz_session_id)
+        .where(
+            Attempt.user_id == student_id,
+            QuizSession.user_id == student_id,
+            QuizSession.status == "submitted",
+            Attempt.attempt_number == 1,
+            Attempt.time_spent_seconds.is_not(None),
+            Attempt.time_spent_seconds > 0,
+        )
+    ).all()
+
+    buckets: dict[int, dict[str, int]] = {}
+    for snapshot, secs, is_correct in rows:
+        if not isinstance(snapshot, dict) or secs is None:
+            continue
+        part = int(snapshot.get("part", 5))
+        if part not in (5, 6, 7):
+            continue
+        b = buckets.setdefault(part, {"count": 0, "seconds": 0, "correct": 0})
+        b["count"] += 1
+        b["seconds"] += int(secs)
+        if is_correct:
+            b["correct"] += 1
+
+    parts_report: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    total_timed = 0
+
+    for part in (5, 6, 7):
+        if part not in buckets:
+            continue
+        b = buckets[part]
+        cnt = b["count"]
+        total_timed += cnt
+        avg_sec = round(b["seconds"] / cnt, 1)
+        target_sec = _TARGET_SECONDS_PER_QUESTION_BY_PART[part]
+        delta_sec = round(avg_sec - target_sec, 1)
+        acc = round(b["correct"] / cnt * 100.0, 1)
+
+        if avg_sec <= target_sec * 0.85:
+            status_code = "fast"
+            status_label = "Nhanh hơn chuẩn"
+            if acc < 65.0:
+                advice = (
+                    f"Part {part} làm nhanh ({avg_sec}s/câu) nhưng độ chính xác mới {acc}%. "
+                    "Hãy đọc kỹ câu hỏi hơn để tránh mất điểm oan."
+                )
+            else:
+                advice = f"Tốc độ Part {part} rất tốt ({avg_sec}s/câu), tiết kiệm thời gian cho bài đọc dài."
+        elif avg_sec <= target_sec * 1.15:
+            status_code = "on_target"
+            status_label = "Đạt chuẩn ETS"
+            advice = f"Part {part} giữ nhịp ổn định ({avg_sec}s/câu, chuẩn ~{target_sec}s/câu)."
+        else:
+            status_code = "slow"
+            status_label = "Chậm hơn chuẩn"
+            advice = (
+                f"Part {part} trung bình {avg_sec}s/câu (chậm hơn chuẩn {target_sec}s khoảng {delta_sec}s/câu). "
+                + (
+                    "Nên rèn nhận diện nhanh từ loại & ngữ pháp để dành thời gian cho Part 7."
+                    if part == 5
+                    else "Nên luyện đọc lướt tìm từ khóa (scanning) và bỏ qua chi tiết nhiễu."
+                )
+            )
+            warnings.append(advice)
+
+        parts_report.append(
+            {
+                "part": part,
+                "question_count": cnt,
+                "avg_seconds": avg_sec,
+                "target_seconds": target_sec,
+                "delta_seconds": delta_sec,
+                "accuracy_percent": acc,
+                "status": status_code,
+                "status_label_vi": status_label,
+                "advice_vi": advice,
+            }
+        )
+
+    return {
+        "has_timing_data": total_timed > 0,
+        "total_timed_questions": total_timed,
+        "parts": parts_report,
+        "warnings": warnings,
+    }

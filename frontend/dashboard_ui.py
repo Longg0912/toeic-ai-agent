@@ -241,6 +241,78 @@ def _render_today_focus_hub(
                 st.rerun()
 
 
+def _fetch_pacing_analytics(
+    api_base_url: str,
+    token: str,
+) -> dict[str, Any] | None:
+    """Best-effort fetch of Part 5/6/7 pacing analytics (skipped on testserver)."""
+    if not api_base_url or "testserver" in api_base_url:
+        return None
+    try:
+        with httpx.Client(
+            base_url=api_base_url.rstrip("/"),
+            timeout=3.0,
+            trust_env=False,
+        ) as client:
+            resp = client.get(
+                "/dashboard/pacing",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                },
+            )
+        if resp.status_code == 200:
+            payload = resp.json()
+            if isinstance(payload, dict):
+                return payload
+    except Exception:
+        return None
+    return None
+
+
+def _render_pacing_analytics(pacing: dict[str, Any] | None) -> None:
+    """Display Time-per-Question pacing comparison across TOEIC Reading Parts 5, 6, 7."""
+    if not pacing or not pacing.get("has_timing_data"):
+        return
+
+    parts = pacing.get("parts") or []
+    if not parts:
+        return
+
+    st.divider()
+    st.subheader("Phân tích tốc độ làm bài (Pacing Analytics)")
+    st.caption(
+        f"Dựa trên {pacing.get('total_timed_questions', 0)} câu đã ghi nhận thời gian "
+        "(so sánh với chuẩn ETS Reading: Part 5 ~25s, Part 6 ~40s, Part 7 ~65s/câu)."
+    )
+
+    cols = st.columns(len(parts))
+    for col, p in zip(cols, parts):
+        delta = p["delta_seconds"]
+        col.metric(
+            f"Part {p['part']} (chuẩn {p['target_seconds']}s)",
+            f"{p['avg_seconds']}s/câu",
+            delta=f"{delta:+.1f}s ({p['status_label_vi']})",
+            delta_color="inverse",
+        )
+
+    for warn in pacing.get("warnings") or []:
+        st.warning(warn)
+
+    rows = [
+        {
+            "Phần thi": f"Part {p['part']}",
+            "Số câu đo": p["question_count"],
+            "Trung bình thực tế (giây/câu)": p["avg_seconds"],
+            "Chuẩn ETS (giây/câu)": p["target_seconds"],
+            "Độ chính xác (%)": p["accuracy_percent"],
+            "Đánh giá": p["status_label_vi"],
+        }
+        for p in parts
+    ]
+    st.dataframe(rows, use_container_width=True, hide_index=True)
+
+
 def _render_overview(data: dict[str, Any]) -> None:
     """Render high-level learning statistics."""
 
@@ -650,6 +722,9 @@ def render_dashboard_interface(
     st.divider()
 
     _render_performance(performance)
+
+    pacing_data = _fetch_pacing_analytics(api_base_url, token)
+    _render_pacing_analytics(pacing_data)
 
     st.divider()
 

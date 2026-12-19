@@ -3,7 +3,8 @@
 import json
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel, ConfigDict, Field
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -266,14 +267,11 @@ def list_chat_sessions(
     current_user: Annotated[User, Depends(get_current_user)],
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
+    search: Annotated[str | None, Query(max_length=120)] = None,
 ) -> TutorChatSessionListResponse:
-    """Return a paginated list of sessions owned by the current user."""
+    """Return a paginated list of sessions owned by the current user (with optional title search)."""
 
     owner_filter = ChatSession.user_id == current_user.id
-
-    total = db.scalar(
-        select(func.count(ChatSession.id)).where(owner_filter)
-    ) or 0
 
     message_count = (
         select(func.count(ChatMessage.id))
@@ -284,21 +282,47 @@ def list_chat_sessions(
         .scalar_subquery()
     )
 
-    statement = (
-        select(
-            ChatSession,
-            message_count.label("message_count"),
-        )
-        .where(owner_filter)
-        .order_by(
-            ChatSession.updated_at.desc(),
-            ChatSession.id.desc(),
-        )
-        .offset(offset)
-        .limit(limit)
-    )
+    clean_search = search.strip().casefold() if isinstance(search, str) and search.strip() else None
 
-    rows = db.execute(statement).all()
+    if clean_search is not None:
+        # Filter in Python so Vietnamese Unicode casefolding (e.g. Đ == đ) works accurately on SQLite.
+        all_rows = db.execute(
+            select(
+                ChatSession,
+                message_count.label("message_count"),
+            )
+            .where(owner_filter)
+            .order_by(
+                ChatSession.updated_at.desc(),
+                ChatSession.id.desc(),
+            )
+        ).all()
+        matched_rows = [
+            (sess, cnt)
+            for sess, cnt in all_rows
+            if clean_search in (sess.title or "").casefold()
+        ]
+        total = len(matched_rows)
+        rows = matched_rows[offset : offset + limit]
+    else:
+        total = db.scalar(
+            select(func.count(ChatSession.id)).where(owner_filter)
+        ) or 0
+
+        statement = (
+            select(
+                ChatSession,
+                message_count.label("message_count"),
+            )
+            .where(owner_filter)
+            .order_by(
+                ChatSession.updated_at.desc(),
+                ChatSession.id.desc(),
+            )
+            .offset(offset)
+            .limit(limit)
+        )
+        rows = db.execute(statement).all()
 
     items = [
         TutorChatSessionSummary(
@@ -641,3 +665,89 @@ def read_proactive_checkin(
 ) -> ProactiveCheckinResponse:
     data = build_proactive_checkin(db, user_id=current_user.id)
     return ProactiveCheckinResponse(**data)
+
+
+class ChatSessionRenameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(..., min_length=1, max_length=150)
+
+
+@router.patch(
+    "/sessions/{session_id}",
+    response_model=TutorChatSessionSummary,
+    summary="Rename an owned Tutor chat session",
+)
+def rename_chat_session(
+    session_id: int,
+    payload: ChatSessionRenameRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> TutorChatSessionSummary:
+    """Rename a chat conversation owned by the current user."""
+    chat_session = db.scalar(
+        select(ChatSession).where(
+            ChatSession.id == session_id,
+            ChatSession.user_id == current_user.id,
+        )
+    )
+    if chat_session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Chat session not found.",
+        )
+
+    clean_title = payload.title.strip()
+    if not clean_title:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Tiêu đề hội thoại không được để trống.",
+        )
+
+    chat_session.title = clean_title[:150]
+    db.commit()
+    db.refresh(chat_session)
+
+    msg_count = (
+        db.scalar(
+            select(func.count(ChatMessage.id)).where(
+                ChatMessage.chat_session_id == chat_session.id
+            )
+        )
+        or 0
+    )
+    return TutorChatSessionSummary(
+        id=chat_session.id,
+        title=chat_session.title,
+        created_at=chat_session.created_at,
+        updated_at=chat_session.updated_at,
+        message_count=int(msg_count),
+    )
+
+
+@router.delete(
+    "/sessions/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete an owned Tutor chat session and its messages",
+)
+def delete_chat_session(
+    session_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> Response:
+    """Permanently delete a chat conversation owned by the current user."""
+    chat_session = db.scalar(
+        select(ChatSession).where(
+            ChatSession.id == session_id,
+            ChatSession.user_id == current_user.id,
+        )
+    )
+    if chat_session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Chat session not found.",
+        )
+
+    db.delete(chat_session)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

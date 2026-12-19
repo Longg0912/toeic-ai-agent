@@ -4,6 +4,7 @@ import os
 
 import streamlit as st
 
+from frontend.account_ui import render_account_interface
 from frontend.admin_ui import (
     render_admin_overview_page,
     render_admin_questions_page,
@@ -38,6 +39,7 @@ STUDENT_NAV_ITEMS = [
     ("vocab", "Sổ từ vựng"),
     ("documents", "Tài liệu cá nhân"),
     ("tutor", "Gia sư AI"),
+    ("account", "Tài khoản"),
 ]
 
 ADMIN_NAV_ITEMS = [
@@ -219,6 +221,8 @@ def main() -> None:
             render_documents_interface(API_BASE_URL)
         elif current_page == "tutor":
             render_tutor_interface(API_BASE_URL)
+        elif current_page == "account":
+            render_account_interface(API_BASE_URL)
 
 
 if __name__ == "__main__":

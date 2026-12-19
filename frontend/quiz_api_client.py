@@ -358,7 +358,7 @@ class QuizAPIClient:
         return self._request(
             "PUT",
             f"/quiz-sessions/{session_id}/draft",
-            json_body={
+            payload={
                 "answers": answers,
                 "flagged_item_ids": flagged_item_ids,
             },

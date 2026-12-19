@@ -27,6 +27,7 @@ def _doc_request(
     *,
     params: dict[str, Any] | None = None,
     json_body: dict[str, Any] | None = None,
+    timeout: float = 20.0,
 ) -> tuple[dict[str, Any] | None, str | None]:
     headers = _auth_headers()
     if headers is None:
@@ -172,29 +173,76 @@ def _render_library_tab(api_base_url: str, docs: list[dict[str, Any]]) -> None:
         with st.expander(header, expanded=False):
             st.caption(f"Tệp gốc: {doc['original_filename']} · ID: {doc_id}")
 
-            col_prev, col_del = st.columns([2, 1])
+            col_quiz, col_prev, col_del = st.columns([1.6, 1.5, 0.9])
+            with col_quiz:
+                gen_quiz_clicked = st.button(
+                    "Tạo 5 câu ôn tập (AI)",
+                    key=f"doc_gen_quiz_btn_{doc_id}",
+                    type="primary",
+                    disabled=int(doc.get("chunk_count", 0)) <= 0,
+                    use_container_width=True,
+                )
             with col_prev:
                 preview_clicked = st.button(
-                    "Xem trước các đoạn đã trích xuất",
+                    "Xem trước các đoạn",
                     key=f"doc_preview_btn_{doc_id}",
                     use_container_width=True,
                 )
             with col_del:
                 delete_clicked = st.button(
-                    "Xóa tài liệu",
+                    "Xóa",
                     key=f"doc_delete_btn_{doc_id}",
                     use_container_width=True,
                 )
 
+            if gen_quiz_clicked:
+                with st.spinner("Gemini đang tạo 5 câu hỏi trắc nghiệm từ tài liệu của bạn..."):
+                    quiz_data, q_err = _doc_request(
+                        "POST",
+                        api_base_url,
+                        f"/documents/personal/{doc_id}/generate-quiz",
+                        json_body={"question_count": 5},
+                        timeout=60.0,
+                    )
+                if q_err:
+                    st.error(q_err)
+                elif quiz_data:
+                    st.session_state[ACTIVE_QUIZ_KEY] = quiz_data
+                    st.session_state[RESULT_KEY] = None
+                    st.session_state[DETAIL_KEY] = None
+                    st.session_state["toeic_active_nav"] = "quiz"
+                    st.rerun()
+
+            confirm_doc_del_key = f"doc_confirm_del_{doc_id}"
             if delete_clicked:
-                _, err = _doc_request(
-                    "DELETE",
-                    api_base_url,
-                    f"/documents/personal/{doc_id}",
-                )
-                if err:
-                    st.error(err)
-                else:
+                st.session_state[confirm_doc_del_key] = True
+                st.rerun()
+
+            if st.session_state.get(confirm_doc_del_key):
+                st.warning(f"Xác nhận xóa tài liệu '{doc['title']}'?")
+                cd1, cd2 = st.columns(2)
+                if cd1.button(
+                    "Xác nhận xóa",
+                    key=f"doc_confirm_del_yes_{doc_id}",
+                    type="primary",
+                    use_container_width=True,
+                ):
+                    st.session_state.pop(confirm_doc_del_key, None)
+                    _, err = _doc_request(
+                        "DELETE",
+                        api_base_url,
+                        f"/documents/personal/{doc_id}",
+                    )
+                    if err:
+                        st.error(err)
+                    else:
+                        st.rerun()
+                if cd2.button(
+                    "Hủy",
+                    key=f"doc_confirm_del_no_{doc_id}",
+                    use_container_width=True,
+                ):
+                    st.session_state.pop(confirm_doc_del_key, None)
                     st.rerun()
 
             if preview_clicked:

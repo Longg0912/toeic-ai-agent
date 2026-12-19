@@ -22,7 +22,11 @@ from sqlalchemy.orm import Session
 from backend.app.api.auth_deps import get_current_user
 from backend.app.api.deps import get_db
 from backend.app.db.models import User
+from backend.app.schemas.quiz_sessions import QuizSessionCreateResponse
+from backend.app.security.rate_limit import enforce_ai_rate_and_quota
 from backend.app.services.personal_rag_service import (
+    PersonalDocumentQuizError,
+    generate_quiz_from_personal_document,
     MAX_UPLOAD_BYTES,
     PersonalDocumentDuplicateError,
     PersonalDocumentNotFoundError,
@@ -236,3 +240,40 @@ def delete_personal_document_endpoint(
         ) from None
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class PersonalDocumentQuizGenerateRequest(BaseModel):
+    question_count: int = Field(default=5, ge=1, le=10)
+
+
+@router.post(
+    "/{document_id}/generate-quiz",
+    response_model=QuizSessionCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate a private review quiz session directly from a personal document",
+)
+def generate_quiz_from_personal_document_endpoint(
+    document_id: int,
+    payload: PersonalDocumentQuizGenerateRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> QuizSessionCreateResponse:
+    """Create a real TOEIC review quiz grounded in the authenticated user's uploaded document."""
+    enforce_ai_rate_and_quota(current_user.id, db=db)
+    try:
+        return generate_quiz_from_personal_document(
+            db,
+            user_id=current_user.id,
+            document_id=document_id,
+            question_count=payload.question_count,
+        )
+    except PersonalDocumentNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from None
+    except PersonalDocumentQuizError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from None

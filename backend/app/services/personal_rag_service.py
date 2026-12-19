@@ -513,3 +513,199 @@ def search_personal_documents(
             }
         )
     return results
+
+
+class PersonalDocumentQuizError(PersonalDocumentError):
+    """Raised when generating a practice quiz from a personal document fails."""
+
+
+_DOC_QUIZ_SYSTEM_INSTRUCTION = """
+Bạn là giáo viên TOEIC chuyên biên soạn câu hỏi ôn tập trắc nghiệm dựa trên tài liệu học tập cá nhân của học viên.
+Nhiệm vụ: Đọc nội dung tài liệu học viên tải lên và tạo các câu hỏi trắc nghiệm 4 phương án (A, B, C, D) kiểu TOEIC Reading Part 5 giúp học viên tự kiểm tra lại kiến thức trong chính tài liệu đó.
+
+Quy tắc bắt buộc:
+1. Trả về DUY NHẤT một JSON array hợp lệ (không markdown, không văn bản ngoài JSON).
+2. Mỗi phần tử có cấu trúc chính xác:
+   {
+     "content": "Câu hỏi tiếng Anh (có chỗ trống _______ hoặc câu hỏi kiến thức từ tài liệu)",
+     "options": {"A": "...", "B": "...", "C": "...", "D": "..."},
+     "correct_option_key": "A" | "B" | "C" | "D",
+     "difficulty": 1 | 2 | 3 | 4 | 5,
+     "explanation": "Giải thích ngắn gọn bằng tiếng Việt liên hệ trực tiếp kiến thức trong tài liệu."
+   }
+3. Cả 4 phương án A, B, C, D phải khác nhau và chỉ có duy nhất 1 đáp án đúng.
+"""
+
+
+def _call_gemini_for_document_quiz(
+    *,
+    document_title: str,
+    context_text: str,
+    question_count: int,
+) -> list[dict[str, Any]]:
+    """Call Gemini to generate TOEIC-style review questions from a personal document."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise PersonalDocumentQuizError(
+            "Chưa cấu hình GEMINI_API_KEY để tạo đề ôn tập từ tài liệu cá nhân."
+        )
+
+    from google import genai
+    from backend.app.services.gemini_tutor import DEFAULT_GEMINI_MODEL
+    from backend.app.services.question_generator_service import (
+        _extract_json_array,
+        _validate_generated_item,
+    )
+
+    model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    prompt = (
+        f"Tiêu đề tài liệu: {document_title}\n"
+        f"Nội dung trích xuất từ tài liệu cá nhân:\n{context_text[:6000]}\n\n"
+        f"Hãy tạo đúng {question_count} câu hỏi trắc nghiệm ôn tập dựa trực tiếp trên tài liệu trên. "
+        "Trả về duy nhất JSON array."
+    )
+
+    try:
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model=model,
+            contents=prompt,
+            config={
+                "system_instruction": _DOC_QUIZ_SYSTEM_INSTRUCTION,
+                "temperature": 0.5,
+                "response_mime_type": "application/json",
+            },
+        )
+        raw_text = (response.text or "").strip()
+        if not raw_text:
+            return []
+        raw_items = _extract_json_array(raw_text)
+    except Exception as exc:
+        raise PersonalDocumentQuizError(
+            "Không thể tạo câu hỏi từ tài liệu bằng Gemini lúc này. Vui lòng thử lại."
+        ) from exc
+
+    validated: list[dict[str, Any]] = []
+    for raw_item in raw_items:
+        clean = _validate_generated_item(raw_item)
+        if clean is not None:
+            validated.append(clean)
+    return validated
+
+
+def generate_quiz_from_personal_document(
+    session: Session,
+    *,
+    user_id: int,
+    document_id: int,
+    question_count: int = 5,
+) -> Any:
+    """Generate private TOEIC review questions grounded in an owned document and open a QuizSession."""
+    from sqlalchemy.orm import selectinload
+    from backend.app.db.models.core import Question, QuestionOption
+    from backend.app.services.question_generator_service import OPTION_KEYS, _question_hash
+    from backend.app.services.quiz_session_service import _persist_quiz_session
+
+    doc = session.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.owner_user_id == user_id,
+        )
+    )
+    if doc is None:
+        raise PersonalDocumentNotFoundError("Không tìm thấy tài liệu cá nhân.")
+
+    chunks = session.scalars(
+        select(DocumentChunk)
+        .where(DocumentChunk.document_id == doc.id)
+        .order_by(DocumentChunk.chunk_index.asc())
+        .limit(12)
+    ).all()
+
+    if not chunks:
+        raise PersonalDocumentQuizError(
+            "Tài liệu này chưa có đoạn nội dung nào được trích xuất để tạo câu hỏi."
+        )
+
+    context_text = "\n\n".join(c.content for c in chunks if c.content and c.content.strip())
+    if len(context_text.strip()) < 30:
+        raise PersonalDocumentQuizError(
+            "Nội dung tài liệu quá ngắn để tạo câu hỏi ôn tập."
+        )
+
+    req_count = max(1, min(10, int(question_count)))
+    generated_items = _call_gemini_for_document_quiz(
+        document_title=doc.title,
+        context_text=context_text,
+        question_count=req_count,
+    )
+    if not generated_items:
+        raise PersonalDocumentQuizError(
+            "Gemini không tạo được câu hỏi hợp lệ từ tài liệu này. Vui lòng thử lại."
+        )
+
+    existing_hashes = set(
+        session.scalars(select(Question.content_hash)).all()
+    )
+    created_ids: list[int] = []
+
+    for item in generated_items[:req_count]:
+        c_hash = _question_hash(5, item["content"], item["options"])
+        if c_hash in existing_hashes:
+            existing_q = session.scalar(
+                select(Question).where(
+                    Question.content_hash == c_hash,
+                    Question.owner_user_id == user_id,
+                )
+            )
+            if existing_q is not None and existing_q.id not in created_ids:
+                created_ids.append(existing_q.id)
+            continue
+
+        existing_hashes.add(c_hash)
+        q = Question(
+            owner_user_id=user_id,
+            part=5,
+            content=item["content"],
+            correct_option_key=item["correct_option_key"],
+            difficulty=item["difficulty"],
+            explanation=item["explanation"],
+            review_status="approved",
+            source_type="ai_generated",
+            source_name=f"personal-doc:{doc.id}:{doc.title[:180]}",
+            usage_permission_status="granted",
+            visibility="private",
+            content_hash=c_hash,
+            options=[
+                QuestionOption(option_key=key, content=item["options"][key])
+                for key in OPTION_KEYS
+            ],
+        )
+        session.add(q)
+        session.flush()
+        created_ids.append(q.id)
+
+    if not created_ids:
+        raise PersonalDocumentQuizError(
+            "Các câu hỏi sinh từ tài liệu bị trùng lặp hoàn toàn. Hãy thử lại."
+        )
+
+    loaded_questions = list(
+        session.scalars(
+            select(Question)
+            .where(Question.id.in_(created_ids))
+            .options(
+                selectinload(Question.options),
+                selectinload(Question.passage),
+                selectinload(Question.skill_links),
+            )
+        ).all()
+    )
+    order_map = {qid: idx for idx, qid in enumerate(created_ids)}
+    loaded_questions.sort(key=lambda q: order_map.get(q.id, 0))
+
+    return _persist_quiz_session(
+        session,
+        user_id=user_id,
+        questions=loaded_questions,
+    )
